@@ -7,6 +7,21 @@ const ADMIN_AUTH_KEY = 'tmu_admin_auth';
 const DELETED_BLOGS_KEY = 'tmu_deleted_blog_ids';
 const CUSTOM_BLOGS_KEY = 'tmu_custom_blogs';
 
+export const PERMANENT_DELETED_BLOG_IDS = [
+  '2',
+  '3',
+  '4',
+  '5',
+  '7',
+  '50',
+  'ultimate-guide-health-insurance-india',
+  'anatomy-high-leverage-second-order-thinking',
+  'rbi-monetary-policy-repo-rate-inflation-guide',
+  'psychology-supermarket-layouts-dark-patterns',
+  'pure-term-life-insurance-vs-endowment-ulip',
+  'budget-2025-26-explained-simply-more-money-in-your-pocket',
+];
+
 export const ClientStorage = {
   // Bookmarks
   getBookmarks(): string[] {
@@ -124,12 +139,14 @@ export const ClientStorage = {
 
   // Deleted Blogs Persistence
   getDeletedBlogIds(): string[] {
-    if (typeof window === 'undefined') return [];
+    const defaults = [...PERMANENT_DELETED_BLOG_IDS];
+    if (typeof window === 'undefined') return defaults;
     try {
       const data = localStorage.getItem(DELETED_BLOGS_KEY);
-      return data ? JSON.parse(data) : [];
+      const userDeleted = data ? JSON.parse(data) : [];
+      return Array.from(new Set([...defaults, ...(Array.isArray(userDeleted) ? userDeleted : [])]));
     } catch {
-      return [];
+      return defaults;
     }
   },
   markBlogDeleted(idOrSlug: string): void {
@@ -257,10 +274,9 @@ export const ClientStorage = {
     downloadAnchor.remove();
   },
 
-  // Reset local browser overrides to live server state
+  // Reset local browser overrides to live server state (preserves deleted blog IDs!)
   resetToLiveServer(): void {
     if (typeof window === 'undefined') return;
-    localStorage.removeItem(DELETED_BLOGS_KEY);
     localStorage.removeItem(CUSTOM_BLOGS_KEY);
   },
 

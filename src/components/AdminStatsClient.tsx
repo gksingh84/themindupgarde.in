@@ -34,7 +34,10 @@ interface AdminStatsClientProps {
 export function AdminStatsClient({ initialBlogs }: AdminStatsClientProps) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [password, setPassword] = useState('');
-  const [blogs, setBlogs] = useState<BlogPost[]>(initialBlogs);
+  const [blogs, setBlogs] = useState<BlogPost[]>(() => {
+    const deleted = new Set(ClientStorage.getDeletedBlogIds());
+    return (initialBlogs || []).filter((b) => b && b.id && !deleted.has(String(b.id)) && !deleted.has(String(b.slug || '')));
+  });
   const [comments, setComments] = useState<Comment[]>([]);
   const [subscribers, setSubscribers] = useState<Subscriber[]>([]);
   const { showToast } = useToast();
@@ -49,7 +52,10 @@ export function AdminStatsClient({ initialBlogs }: AdminStatsClientProps) {
       fetch('/api/blogs')
         .then((res) => res.json())
         .then((data) => {
-          if (Array.isArray(data)) setBlogs(data);
+          if (Array.isArray(data)) {
+            const deleted = new Set(ClientStorage.getDeletedBlogIds());
+            setBlogs(data.filter((b) => b && b.id && !deleted.has(String(b.id)) && !deleted.has(String(b.slug || ''))));
+          }
         })
         .catch(() => {});
 

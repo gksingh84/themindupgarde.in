@@ -18,6 +18,9 @@ import {
   resetAllStatsInDynamoDB,
   isBlogItem,
   unfeatureOtherBlogsInDynamoDB,
+  getDeletedBlogIdsFromDynamoDB,
+  recordDeletedBlogInDynamoDB,
+  PERMANENT_DELETED_BLOG_IDS,
 } from '@/lib/dynamodb';
 
 const DATA_FILE = path.join(process.cwd(), 'src/data/blogs.json');
@@ -110,9 +113,15 @@ export async function getBlogsServerAsync(forceRefresh = false): Promise<BlogPos
 
   // Fallback to local files
   const fallback = getBlogsServer();
-  cachedBlogs = fallback;
+  const deletedSet = new Set(PERMANENT_DELETED_BLOG_IDS.map((d) => String(d).toLowerCase()));
+  const cleanFallback = fallback.filter(
+    (b) =>
+      !deletedSet.has(String(b.id).toLowerCase()) &&
+      !deletedSet.has(String(b.slug || '').toLowerCase())
+  );
+  cachedBlogs = cleanFallback;
   lastCacheTime = now;
-  return fallback;
+  return cleanFallback;
 }
 
 /**
@@ -349,9 +358,16 @@ export function getBlogByIdServer(id: string): BlogPost | undefined {
  * Delete a blog post by id from DynamoDB, JSON and Prisma DB.
  */
 export async function deleteBlogServer(id: string): Promise<boolean> {
+  const blogs = getBlogsServer();
+  const target = blogs.find((b) => b.id === id || b.slug === id);
+
   if (isDynamoDBConfigured()) {
     try {
       await deleteBlogFromDynamoDB(id);
+      await recordDeletedBlogInDynamoDB(id);
+      if (target && target.slug && target.slug !== id) {
+        await recordDeletedBlogInDynamoDB(target.slug);
+      }
     } catch (e) {
       console.warn('DynamoDB delete warning:', e);
     }
@@ -360,7 +376,6 @@ export async function deleteBlogServer(id: string): Promise<boolean> {
   if (cachedBlogs) {
     cachedBlogs = cachedBlogs.filter((b) => b.id !== id && b.slug !== id);
   }
-  const blogs = getBlogsServer();
   const filtered = blogs.filter((b) => b.id !== id && b.slug !== id);
   const success = saveBlogsServer(filtered);
 

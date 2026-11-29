@@ -55,7 +55,19 @@ interface AdminDashboardClientProps {
 export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [password, setPassword] = useState('');
-  const [blogs, setBlogs] = useState<BlogPost[]>(initialBlogs);
+  const [blogs, setBlogs] = useState<BlogPost[]>(() => {
+    const deleted = new Set(ClientStorage.getDeletedBlogIds());
+    return (initialBlogs || []).filter(
+      (b) =>
+        b &&
+        b.id &&
+        !deleted.has(String(b.id)) &&
+        !deleted.has(String(b.slug || '')) &&
+        !String(b.id).startsWith('subscriber#') &&
+        !String(b.id).startsWith('__') &&
+        (b.content || b.slug || (b.title && b.title !== 'Untitled Article'))
+    );
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -90,12 +102,23 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
       reqHeaders['x-dynamo-creds'] = JSON.stringify(customCreds);
     }
     try {
-      const res = await fetch('/api/blogs?includeDrafts=true', { headers: reqHeaders });
+      const res = await fetch('/api/blogs?includeDrafts=true', { headers: reqHeaders, cache: 'no-store' });
       if (res.ok) {
         const fresh = await res.json();
-        if (Array.isArray(fresh) && fresh.length > 0) {
-          setBlogs(fresh);
-          showToast('Updated latest views, likes & articles!', 'success');
+        if (Array.isArray(fresh)) {
+          const deleted = new Set(ClientStorage.getDeletedBlogIds());
+          const cleanFresh = fresh.filter(
+            (b) =>
+              b &&
+              b.id &&
+              !deleted.has(String(b.id)) &&
+              !deleted.has(String(b.slug || '')) &&
+              !String(b.id).startsWith('subscriber#') &&
+              !String(b.id).startsWith('__') &&
+              (b.content || b.slug || (b.title && b.title !== 'Untitled Article'))
+          );
+          setBlogs(cleanFresh);
+          showToast(`Updated latest views, likes & ${cleanFresh.length} articles!`, 'success');
         }
       }
     } catch {}
@@ -109,7 +132,18 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
 
   useEffect(() => {
     setIsAuthenticated(ClientStorage.isAdminAuthenticated());
-    setBlogs(initialBlogs.filter((b) => b && b.id && !String(b.id).startsWith('subscriber#') && !String(b.id).startsWith('__') && (b.content || b.slug || (b.title && b.title !== 'Untitled Article'))));
+    const deleted = new Set(ClientStorage.getDeletedBlogIds());
+    const cleanInitial = initialBlogs.filter(
+      (b) =>
+        b &&
+        b.id &&
+        !deleted.has(String(b.id)) &&
+        !deleted.has(String(b.slug || '')) &&
+        !String(b.id).startsWith('subscriber#') &&
+        !String(b.id).startsWith('__') &&
+        (b.content || b.slug || (b.title && b.title !== 'Untitled Article'))
+    );
+    setBlogs(cleanInitial);
 
     const storedCreds = ClientStorage.getDynamoCreds();
     const reqHeaders: Record<string, string> = {};
@@ -122,7 +156,17 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
       .then((r) => (r.ok ? r.json() : null))
       .then((fresh) => {
         if (Array.isArray(fresh) && fresh.length > 0) {
-          setBlogs(fresh.filter((b) => b && b.id && !String(b.id).startsWith('subscriber#') && !String(b.id).startsWith('__') && (b.content || b.slug || (b.title && b.title !== 'Untitled Article'))));
+          const cleanFresh = fresh.filter(
+            (b) =>
+              b &&
+              b.id &&
+              !deleted.has(String(b.id)) &&
+              !deleted.has(String(b.slug || '')) &&
+              !String(b.id).startsWith('subscriber#') &&
+              !String(b.id).startsWith('__') &&
+              (b.content || b.slug || (b.title && b.title !== 'Untitled Article'))
+          );
+          setBlogs(cleanFresh);
         }
       })
       .catch(() => {});
@@ -935,19 +979,52 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
               </button>
 
               <button
-                onClick={() => {
-                  if (confirm('Sync with live server? This will clear any uncommitted browser-local draft overrides so your browser matches the live production server 100%.')) {
-                    ClientStorage.resetToLiveServer();
-                    setBlogs(initialBlogs);
-                    showToast('Synced with live server!', 'success');
-                    window.location.reload();
+                onClick={async () => {
+                  if (confirm('Sync with live server? This will fetch the latest articles directly from live DynamoDB while preserving all your deleted articles.')) {
+                    setIsRefreshing(true);
+                    try {
+                      ClientStorage.resetToLiveServer();
+                      const customCreds = ClientStorage.getDynamoCreds();
+                      const reqHeaders: Record<string, string> = {};
+                      if (customCreds) {
+                        reqHeaders['x-dynamo-creds'] = JSON.stringify(customCreds);
+                      }
+                      const res = await fetch('/api/blogs?includeDrafts=true', {
+                        headers: reqHeaders,
+                        cache: 'no-store',
+                      });
+                      if (res.ok) {
+                        const fresh = await res.json();
+                        if (Array.isArray(fresh)) {
+                          const deleted = new Set(ClientStorage.getDeletedBlogIds());
+                          const cleanFresh = fresh.filter(
+                            (b) =>
+                              b &&
+                              b.id &&
+                              !deleted.has(String(b.id)) &&
+                              !deleted.has(String(b.slug || '')) &&
+                              !String(b.id).startsWith('subscriber#') &&
+                              !String(b.id).startsWith('__') &&
+                              (b.content || b.slug || (b.title && b.title !== 'Untitled Article'))
+                          );
+                          setBlogs(cleanFresh);
+                          showToast(`Synced ${cleanFresh.length} articles from live server!`, 'success');
+                        }
+                      } else {
+                        showToast('Failed to fetch from live server.', 'error');
+                      }
+                    } catch {
+                      showToast('Network error while syncing with live server.', 'error');
+                    } finally {
+                      setIsRefreshing(false);
+                    }
                   }
                 }}
                 className="px-2 py-1.5 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-xs font-bold text-navy-800 dark:text-offwhite hover:text-amberBrand transition-colors flex items-center gap-1 cursor-pointer shrink-0"
-                title="Sync / Refresh to match live server"
+                title="Sync directly with live server"
               >
-                <RefreshCw className="w-3.5 h-3.5 text-amberBrand" />
-                <span className="hidden sm:inline">Sync Live</span>
+                <RefreshCw className={`w-3.5 h-3.5 text-amberBrand ${isRefreshing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{isRefreshing ? 'Syncing...' : 'Sync Live'}</span>
               </button>
             </div>
           </div>

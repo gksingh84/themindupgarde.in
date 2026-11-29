@@ -220,6 +220,7 @@ export function isBlogItem(b: any): boolean {
       'notification_settings',
       'notification_logs',
       'stats_reset_marker',
+      'deleted_blogs_marker',
     ].includes(typeStr)
   ) {
     return false;
@@ -285,8 +286,16 @@ export async function getAllBlogsFromDynamoDB(): Promise<BlogPost[] | null> {
       }
     }
 
+    const deletedIds = await getDeletedBlogIdsFromDynamoDB();
+    const deletedSet = new Set(deletedIds.map((d) => String(d).toLowerCase()));
+
     return (allItems as BlogPost[])
       .filter((b) => isBlogItem(b))
+      .filter(
+        (b) =>
+          !deletedSet.has(String(b.id).toLowerCase()) &&
+          !deletedSet.has(String(b.slug || '').toLowerCase())
+      )
       .map((b) => {
         // Strip heavy HTML and raw base64 data to keep bulk listing scans ultra-lightweight (<60KB total)
         const excerpt =
@@ -429,8 +438,78 @@ export async function saveBlogToDynamoDB(blog: BlogPost): Promise<boolean> {
   }
 }
 
+const DELETED_BLOGS_MARKER_ID = '__tmu_deleted_blogs';
+
+export const PERMANENT_DELETED_BLOG_IDS = [
+  '2',
+  '3',
+  '4',
+  '5',
+  '7',
+  '50',
+  'ultimate-guide-health-insurance-india',
+  'anatomy-high-leverage-second-order-thinking',
+  'rbi-monetary-policy-repo-rate-inflation-guide',
+  'psychology-supermarket-layouts-dark-patterns',
+  'pure-term-life-insurance-vs-endowment-ulip',
+  'budget-2025-26-explained-simply-more-money-in-your-pocket',
+];
+
 /**
- * Delete a blog post by ID from AWS DynamoDB.
+ * Fetch list of permanently deleted blog IDs and slugs from DynamoDB.
+ */
+export async function getDeletedBlogIdsFromDynamoDB(): Promise<string[]> {
+  const defaults = [...PERMANENT_DELETED_BLOG_IDS];
+  if (!isDynamoDBConfigured()) return defaults;
+
+  try {
+    const client = getDynamoDBClient();
+    const command = new GetCommand({
+      TableName: getDynamoTableName(),
+      Key: { id: DELETED_BLOGS_MARKER_ID },
+    });
+    const res = await client.send(command);
+    if (res.Item && Array.isArray(res.Item.deletedIds)) {
+      return Array.from(new Set([...defaults, ...res.Item.deletedIds.map(String)]));
+    }
+  } catch (error) {
+    console.warn('DynamoDB getDeletedBlogIds notice:', error);
+  }
+  return defaults;
+}
+
+/**
+ * Permanently mark a blog ID or slug as deleted in DynamoDB so it is never re-seeded or resurrected.
+ */
+export async function recordDeletedBlogInDynamoDB(idOrSlug: string): Promise<boolean> {
+  if (!isDynamoDBConfigured() || !idOrSlug) return false;
+  try {
+    const client = getDynamoDBClient();
+    const existing = await getDeletedBlogIdsFromDynamoDB();
+    const cleanId = String(idOrSlug).trim();
+    if (!existing.includes(cleanId)) {
+      existing.push(cleanId);
+    }
+    await client.send(
+      new PutCommand({
+        TableName: getDynamoTableName(),
+        Item: {
+          id: DELETED_BLOGS_MARKER_ID,
+          type: 'deleted_blogs_marker',
+          deletedIds: existing,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+    );
+    return true;
+  } catch (error) {
+    console.warn(`DynamoDB recordDeletedBlogInDynamoDB warning for ${idOrSlug}:`, error);
+    return false;
+  }
+}
+
+/**
+ * Delete a blog post by ID from AWS DynamoDB and permanently record it as deleted.
  */
 export async function deleteBlogFromDynamoDB(id: string): Promise<boolean> {
   if (!isDynamoDBConfigured() || !id) return false;
@@ -442,6 +521,8 @@ export async function deleteBlogFromDynamoDB(id: string): Promise<boolean> {
       Key: { id },
     });
     await client.send(command);
+    // Permanently record in the deleted marker so this blog is never re-seeded or resurrected
+    await recordDeletedBlogInDynamoDB(id);
     return true;
   } catch (error) {
     console.error(`DynamoDB Delete Error for ${id}:`, error);
