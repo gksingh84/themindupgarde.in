@@ -164,6 +164,11 @@ function cleanWordPressContent(html = '') {
   cleaned = cleaned.replace(startAuthorRegex, '').trimStart();
   cleaned = removeEndLikeSubscribeBlock(cleaned);
 
+  // Convert all body headings (H1, H3..H6) to H2 style of Publication Body
+  cleaned = cleaned.replace(/<h([13-6])(\s+[^>]*)?>([\s\S]*?)<\/h\1>/gi, (match, level, attrs, inner) => {
+    return `<h2${attrs || ''}>${inner}</h2>`;
+  });
+
   if (!cleaned.includes('<p>') && !cleaned.includes('<div>')) {
     cleaned = cleaned
       .split(/\n\s*\n/)
