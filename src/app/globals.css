@@ -674,3 +674,13 @@ hr {
 .dark .custom-scrollbar-h {
   scrollbar-color: #334155 transparent;
 }
+
+/* Hide scrollbar for clean horizontal mobile toolbars and tab bars */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+

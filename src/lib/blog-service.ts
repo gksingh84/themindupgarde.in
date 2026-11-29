@@ -214,6 +214,26 @@ export function saveBlogsServer(blogs: BlogPost[]): boolean {
 export async function saveBlogServerAsync(blog: BlogPost): Promise<boolean> {
   const isNowFeatured = Boolean(blog.featured);
 
+  // 0. If coverImage is a base64 data URL, persist a static copy to public/images/covers if filesystem is writable
+  if (blog.coverImage && blog.coverImage.startsWith('data:') && blog.slug) {
+    try {
+      const coversDir = path.join(process.cwd(), 'public', 'images', 'covers');
+      if (!fs.existsSync(coversDir)) {
+        fs.mkdirSync(coversDir, { recursive: true });
+      }
+      const match = blog.coverImage.match(/^data:([^;]+);base64,(.+)$/);
+      if (match) {
+        const buffer = Buffer.from(match[2], 'base64');
+        const safeSlug = blog.slug.toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/-+/g, '-');
+        const filename = `${safeSlug}.webp`;
+        const filePath = path.join(coversDir, filename);
+        fs.writeFileSync(filePath, buffer);
+      }
+    } catch {
+      // Non-fatal if filesystem is read-only (e.g. serverless runtime)
+    }
+  }
+
   // 1. If this blog is marked as featured, unfeature all other blogs in DynamoDB
   if (isNowFeatured && isDynamoDBConfigured()) {
     try {

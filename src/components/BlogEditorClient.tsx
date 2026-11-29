@@ -29,6 +29,7 @@ import {
   Search,
   History,
   Heart,
+  FileText,
 } from 'lucide-react';
 
 interface BlogEditorClientProps {
@@ -80,10 +81,16 @@ function isBackdated(dateStr?: string): boolean {
 }
 
 /**
- * Resizes and compresses an image file to a lightweight data URL for instant preview and offline persistence.
+ * Resizes and compresses an image file to a lightweight, high-definition data URL (~35KB-60KB).
+ * Fully compatible with desktop browsers, iPhone (Safari/iOS), and Android devices.
  */
-function optimizeImageFile(file: File, maxWidth = 1200, quality = 0.82): Promise<string> {
-  // If SVG, read directly as data URL without canvas rasterization
+async function optimizeImageFile(
+  file: File,
+  maxWidth = 1200,
+  maxHeight = 675,
+  quality = 0.78
+): Promise<string> {
+  // If SVG, read directly as data URL without rasterization
   if (file.type === 'image/svg+xml') {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -93,14 +100,93 @@ function optimizeImageFile(file: File, maxWidth = 1200, quality = 0.82): Promise
     });
   }
 
-  return new Promise((resolve) => {
+  // Helper to draw canvas to compressed data URL with fallback
+  const canvasToDataUrl = (canvas: HTMLCanvasElement, q: number): string => {
+    try {
+      const webp = canvas.toDataURL('image/webp', q);
+      if (webp && webp.startsWith('data:image/webp')) {
+        return webp;
+      }
+    } catch {}
+    try {
+      const jpeg = canvas.toDataURL('image/jpeg', q);
+      if (jpeg && jpeg.startsWith('data:image/jpeg')) {
+        return jpeg;
+      }
+    } catch {}
+    return canvas.toDataURL('image/png');
+  };
+
+  // Helper to compute fitted dimensions maintaining aspect ratio within maxWidth x maxHeight
+  const calculateDimensions = (srcWidth: number, srcHeight: number) => {
+    let width = srcWidth;
+    let height = srcHeight;
+
+    if (width > maxWidth) {
+      height = Math.round((height * maxWidth) / width);
+      width = maxWidth;
+    }
+    if (height > maxHeight * 1.5) {
+      width = Math.round((width * (maxHeight * 1.5)) / height);
+      height = Math.round(maxHeight * 1.5);
+    }
+    return { width, height };
+  };
+
+  // 1. Modern fast path: createImageBitmap (Supported in modern iOS/Android/Desktop browsers)
+  if (typeof window !== 'undefined' && typeof window.createImageBitmap === 'function') {
+    try {
+      const bitmap = await window.createImageBitmap(file);
+      const { width, height } = calculateDimensions(bitmap.width, bitmap.height);
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(bitmap, 0, 0, width, height);
+        bitmap.close();
+
+        let result = canvasToDataUrl(canvas, quality);
+        // If image is still larger than 90KB, do a quick second pass at 960px width
+        if (result.length > 120000 && width > 960) {
+          const smallCanvas = document.createElement('canvas');
+          const sW = 960;
+          const sH = Math.round((height * 960) / width);
+          smallCanvas.width = sW;
+          smallCanvas.height = sH;
+          const sCtx = smallCanvas.getContext('2d');
+          if (sCtx) {
+            sCtx.imageSmoothingEnabled = true;
+            sCtx.imageSmoothingQuality = 'high';
+            sCtx.drawImage(canvas, 0, 0, sW, sH);
+            result = canvasToDataUrl(smallCanvas, 0.72);
+          }
+        }
+        return result;
+      }
+    } catch (e) {
+      console.warn('createImageBitmap failed, trying Image fallback:', e);
+    }
+  }
+
+  // 2. Standard fallback: HTMLImageElement + ObjectURL
+  return new Promise((resolve, reject) => {
     let objectUrl = '';
     try {
       objectUrl = URL.createObjectURL(file);
     } catch {}
 
-    const img = new Image();
+    if (!objectUrl) {
+      const reader = new FileReader();
+      reader.onload = () => resolve((reader.result as string) || '');
+      reader.onerror = () => reject(new Error('Could not read image file'));
+      reader.readAsDataURL(file);
+      return;
+    }
 
+    const img = new Image();
     const cleanup = () => {
       if (objectUrl) {
         try {
@@ -109,78 +195,46 @@ function optimizeImageFile(file: File, maxWidth = 1200, quality = 0.82): Promise
       }
     };
 
-    const fallbackReader = () => {
-      cleanup();
-      const reader = new FileReader();
-      reader.onload = () => {
-        resolve((reader.result as string) || '');
-      };
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(file);
-    };
-
     img.onload = () => {
       try {
-        const canvas = document.createElement('canvas');
-        let width = img.naturalWidth || img.width;
-        let height = img.naturalHeight || img.height;
-
-        if (!width || !height) {
-          fallbackReader();
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
+        if (!srcW || !srcH) {
+          cleanup();
+          reject(new Error('Invalid image dimensions'));
           return;
         }
 
-        if (width > maxWidth) {
-          height = Math.round((height * maxWidth) / width);
-          width = maxWidth;
-        }
-
+        const { width, height } = calculateDimensions(srcW, srcH);
+        const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          fallbackReader();
+          cleanup();
+          reject(new Error('Could not get canvas context'));
           return;
         }
 
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, width, height);
-
         cleanup();
 
-        // 1. Try WebP first
-        try {
-          const webp = canvas.toDataURL('image/webp', quality);
-          if (webp && webp.startsWith('data:image/webp')) {
-            resolve(webp);
-            return;
-          }
-        } catch {}
-
-        // 2. Try JPEG or PNG fallback
-        try {
-          const isPng = file.type === 'image/png';
-          const format = isPng ? 'image/png' : 'image/jpeg';
-          const fallbackData = canvas.toDataURL(format, quality);
-          resolve(fallbackData);
-        } catch {
-          fallbackReader();
-        }
-      } catch {
-        fallbackReader();
+        const result = canvasToDataUrl(canvas, quality);
+        resolve(result);
+      } catch (err) {
+        cleanup();
+        reject(err);
       }
     };
 
     img.onerror = () => {
-      fallbackReader();
+      cleanup();
+      reject(new Error('Could not load image file'));
     };
 
-    if (objectUrl) {
-      img.src = objectUrl;
-    } else {
-      fallbackReader();
-    }
+    img.src = objectUrl;
   });
 }
 
@@ -196,6 +250,7 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
   const [lastAutosave, setLastAutosave] = useState<string | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [restoredFromDraft, setRestoredFromDraft] = useState(false);
+  const [activeMobileTab, setActiveMobileTab] = useState<'content' | 'settings'>('content');
   const isLoadedRef = useRef(false);
   const hasRestoredDraftRef = useRef(false);
 
@@ -296,9 +351,21 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
       const savedDraftRaw = localStorage.getItem(draftStorageKey);
       if (savedDraftRaw) {
         const draft = JSON.parse(savedDraftRaw);
-        const hasDraftData = Boolean(draft && (draft.title || draft.content || draft.subtitle));
+        const hasDraftData = Boolean(
+          draft && (
+            draft.title ||
+            draft.content ||
+            draft.subtitle ||
+            (draft.coverImage && !draft.coverImage.includes('financial-independence.svg'))
+          )
+        );
         if (hasDraftData) {
-          const isDiffFromPost = !post || draft.title !== post.title || draft.content !== post.content || draft.subtitle !== post.subtitle;
+          const isDiffFromPost =
+            !post ||
+            draft.title !== post.title ||
+            draft.content !== post.content ||
+            draft.subtitle !== post.subtitle ||
+            draft.coverImage !== post.coverImage;
           if (isDiffFromPost) {
             if (draft.title !== undefined) setTitle(draft.title);
             if (draft.subtitle !== undefined) setSubtitle(draft.subtitle);
@@ -345,7 +412,8 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
     const hasMeaningfulContent = Boolean(
       title.trim() ||
       (content.trim() && content !== '<p>Start writing your high-impact blog article...</p>') ||
-      subtitle.trim()
+      subtitle.trim() ||
+      (coverImage && !coverImage.includes('financial-independence.svg'))
     );
 
     if (!hasMeaningfulContent) return;
@@ -479,19 +547,20 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
   const processCoverFile = async (file: File) => {
     if (!file) return;
     setCoverUploading(true);
-    showToast('Optimizing cover image...', 'info');
+    showToast('Optimizing cover image for web...', 'info');
 
     try {
-      const optimizedDataUrl = await optimizeImageFile(file, 1200, 0.82);
+      const optimizedDataUrl = await optimizeImageFile(file, 1200, 675, 0.78);
       if (optimizedDataUrl) {
         setCoverImage(optimizedDataUrl);
-        showToast('Cover image updated successfully!', 'success');
+        setHasUnsavedChanges(true);
+        showToast('Cover image updated and optimized successfully!', 'success');
       } else {
         showToast('Could not optimize image. Please try another file.', 'error');
       }
     } catch (err) {
       console.warn('Cover upload error:', err);
-      showToast('Failed to process image. Please try another image.', 'error');
+      showToast('Failed to process image. Please try a JPG, PNG, or WebP photo.', 'error');
     } finally {
       setCoverUploading(false);
       if (coverFileInputRef.current) {
@@ -514,10 +583,11 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
     setAvatarUploading(true);
     try {
       showToast('Optimizing author photo...', 'info');
-      const optimizedDataUrl = await optimizeImageFile(file, 300, 0.85);
+      const optimizedDataUrl = await optimizeImageFile(file, 300, 300, 0.85);
       if (optimizedDataUrl) {
         setAuthorAvatar(optimizedDataUrl);
         setShowAuthorPhoto(true);
+        setHasUnsavedChanges(true);
         showToast('Author photo updated!', 'success');
       } else {
         showToast('Could not optimize photo. Please try another file.', 'error');
@@ -669,7 +739,7 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
   }
 
   return (
-    <div className="container-custom py-8 space-y-6">
+    <div className="container-custom py-8 pb-28 lg:pb-12 space-y-6">
       {/* Top Header & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-navy-700 pb-4">
         <div className="flex items-center gap-3">
@@ -685,7 +755,7 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
             </h1>
             <div className="flex items-center gap-2 mt-0.5">
               <span className="flex items-center gap-1.5 text-xs text-charcoal-500 dark:text-slate-400">
-                <span className={`w-2 h-2 rounded-full ${lastAutosave ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'}`} />
+                <span className={`w-2 h-2 rounded-full ${hasUnsavedChanges ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
                 {lastAutosave ? `Draft auto-saved at ${lastAutosave}` : 'Draft auto-save active'}
               </span>
               {restoredFromDraft && (
@@ -738,11 +808,42 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
         </div>
       )}
 
+      {/* Mobile & Tablet Mode Tab Switcher (< lg screens) */}
+      <div className="lg:hidden flex items-center p-1 bg-slate-100 dark:bg-navy-950 rounded-2xl border border-slate-200 dark:border-navy-800 shadow-xs">
+        <button
+          type="button"
+          onClick={() => setActiveMobileTab('content')}
+          className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeMobileTab === 'content'
+              ? 'bg-white dark:bg-navy-800 text-navy-900 dark:text-amberBrand shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:text-navy-900 dark:hover:text-offwhite'
+          }`}
+        >
+          <FileText className="w-4 h-4 text-amberBrand" />
+          <span>Article Content</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveMobileTab('settings')}
+          className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeMobileTab === 'settings'
+              ? 'bg-white dark:bg-navy-800 text-navy-900 dark:text-amberBrand shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:text-navy-900 dark:hover:text-offwhite'
+          }`}
+        >
+          <ImageIcon className="w-4 h-4 text-amberBrand" />
+          <span>Cover &amp; Settings</span>
+          {coverImage && coverImage.startsWith('data:') && (
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+          )}
+        </button>
+      </div>
+
       {/* Editor Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         
-        {/* Main Writing Column (8 cols) */}
-        <div className="lg:col-span-8 space-y-5">
+        {/* Main Writing Column (8 cols on desktop, responsive tab on mobile/tablet) */}
+        <div className={`space-y-5 lg:col-span-8 ${activeMobileTab === 'content' ? 'block' : 'hidden lg:block'}`}>
           {/* Title */}
           <div className="space-y-1">
             <label className="text-xs font-bold text-slateBrand dark:text-slate-400 uppercase tracking-wider">
@@ -837,9 +938,168 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
           </div>
         </div>
 
-        {/* Sidebar Settings Column (4 cols) */}
-        <div className="lg:col-span-4 space-y-5">
+        {/* Sidebar Settings Column (4 cols on desktop, responsive tab on mobile/tablet) */}
+        <div className={`space-y-5 lg:col-span-4 ${activeMobileTab === 'settings' ? 'block' : 'hidden lg:block'}`}>
           
+          {/* Featured Cover Image */}
+          <div className="p-5 rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 space-y-3 shadow-editorial">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-navy-800 pb-2">
+              <div className="flex items-center gap-2">
+                <ImageIcon className="w-4 h-4 text-amberBrand" />
+                <h3 className="font-serif text-sm font-bold text-navy-800 dark:text-offwhite">
+                  Featured Cover Image
+                </h3>
+              </div>
+              <span className="text-[10px] text-amberBrand font-semibold font-sans">
+                16:9 ratio (1200×675 px)
+              </span>
+            </div>
+
+            <div className="space-y-3">
+              {/* Preview with Drag & Drop */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) processCoverFile(file);
+                }}
+                className="relative h-48 sm:h-52 rounded-xl overflow-hidden bg-slate-100 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 group"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={coverImage}
+                  alt="Cover preview"
+                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                />
+                {coverUploading ? (
+                  <div className="absolute inset-0 bg-navy-950/85 flex flex-col items-center justify-center gap-2 text-amberBrand z-10">
+                    <RefreshCw className="w-6 h-6 animate-spin text-amberBrand" />
+                    <span className="text-xs font-bold">Optimizing for Web &amp; Mobile...</span>
+                  </div>
+                ) : (
+                  <div className="absolute inset-0 bg-navy-950/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                    <span className="px-3 py-1.5 rounded-lg bg-navy-900/90 text-white text-xs font-medium backdrop-blur-xs">
+                      Drag &amp; drop new image or tap upload below
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Status info */}
+              {coverImage.startsWith('data:') ? (
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                    Custom cover uploaded (~{Math.round(coverImage.length * 0.75 / 1024)} KB)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCoverImage('/images/financial-independence.svg')}
+                    className="text-xs text-rose-500 hover:text-rose-600 dark:text-rose-400 font-semibold underline cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  Current: <span className="font-mono text-[10px]">{coverImage}</span>
+                </div>
+              )}
+
+              {/* Upload Button */}
+              <button
+                type="button"
+                onClick={() => coverFileInputRef.current?.click()}
+                disabled={coverUploading}
+                className="w-full flex items-center justify-center gap-2 p-3 sm:p-3.5 rounded-xl border-2 border-dashed border-amberBrand/60 hover:border-amberBrand bg-amberBrand/10 hover:bg-amberBrand/15 text-xs sm:text-sm font-bold text-navy-900 dark:text-amberBrand transition-all cursor-pointer shadow-xs active:scale-[0.99] disabled:opacity-50"
+              >
+                {coverUploading ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 text-amberBrand animate-spin" />
+                    <span>Processing Image...</span>
+                  </>
+                ) : (
+                  <>
+                    <Upload className="w-4 h-4 text-amberBrand" />
+                    <span>{coverImage.startsWith('data:') ? 'Change Cover Photo' : 'Upload Image from Device'}</span>
+                  </>
+                )}
+              </button>
+              <input
+                ref={coverFileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/jpg,image/webp,image/gif,image/svg+xml,image/*"
+                onChange={handleCoverUpload}
+                className="hidden"
+              />
+
+              {/* Direct Image URL input (visible when not using base64) */}
+              {!coverImage.startsWith('data:') && (
+                <div>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slateBrand dark:text-slate-400 block mb-1">
+                    Or Paste Image URL
+                  </label>
+                  <input
+                    type="text"
+                    value={coverImage}
+                    onChange={(e) => setCoverImage(e.target.value)}
+                    placeholder="https://... or /images/..."
+                    className="w-full p-2.5 rounded-lg bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-[11px] font-mono text-navy-800 dark:text-offwhite focus:outline-none focus:border-amberBrand"
+                  />
+                </div>
+              )}
+
+              {/* Quick Preset Illustrations */}
+              <div>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slateBrand dark:text-slate-400 block mb-1">
+                  Quick Presets
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCoverImage('/images/financial-independence.svg')}
+                    className="p-1.5 rounded-lg border border-slate-200 dark:border-navy-800 hover:border-amberBrand bg-slate-50 dark:bg-navy-950 text-[10px] font-medium text-navy-800 dark:text-slate-300 truncate transition-colors text-center cursor-pointer"
+                  >
+                    Finance
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCoverImage('/images/insurance-guide.svg')}
+                    className="p-1.5 rounded-lg border border-slate-200 dark:border-navy-800 hover:border-amberBrand bg-slate-50 dark:bg-navy-950 text-[10px] font-medium text-navy-800 dark:text-slate-300 truncate transition-colors text-center cursor-pointer"
+                  >
+                    Insurance
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCoverImage('/images/second-order-thinking.svg')}
+                    className="p-1.5 rounded-lg border border-slate-200 dark:border-navy-800 hover:border-amberBrand bg-slate-50 dark:bg-navy-950 text-[10px] font-medium text-navy-800 dark:text-slate-300 truncate transition-colors text-center cursor-pointer"
+                  >
+                    Psychology
+                  </button>
+                </div>
+              </div>
+
+              {/* Caption */}
+              <div>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slateBrand dark:text-slate-400 block mb-1">
+                  Cover Caption
+                </label>
+                <input
+                  type="text"
+                  value={coverCaption}
+                  onChange={(e) => setCoverCaption(e.target.value)}
+                  placeholder="Optional image attribution or caption..."
+                  className="w-full p-2 rounded-lg bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-[11px] text-navy-800 dark:text-offwhite focus:outline-none focus:border-amberBrand"
+                />
+              </div>
+            </div>
+          </div>
+
           {/* Publication Status & Visibility */}
           <div className="p-5 rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 space-y-3 shadow-editorial">
             <h3 className="font-serif text-sm font-bold text-navy-800 dark:text-offwhite border-b border-slate-100 dark:border-navy-800 pb-2">
@@ -1079,158 +1339,6 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
             </div>
           </div>
 
-          {/* Cover Image */}
-          <div className="p-5 rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 space-y-3 shadow-editorial">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-navy-800 pb-2">
-              <h3 className="font-serif text-sm font-bold text-navy-800 dark:text-offwhite">
-                Featured Cover Image
-              </h3>
-              <span className="text-[10px] text-amberBrand font-semibold font-sans">
-                16:9 ratio (1600×900 or 1200×675 px)
-              </span>
-            </div>
-
-            <div className="space-y-3">
-              {/* Preview with Drag & Drop */}
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const file = e.dataTransfer.files?.[0];
-                  if (file) processCoverFile(file);
-                }}
-                className="relative h-44 rounded-xl overflow-hidden bg-slate-100 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 group"
-              >
-                <img
-                  src={coverImage}
-                  alt="Cover preview"
-                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).src = '/images/financial-independence.svg';
-                  }}
-                />
-                {coverUploading ? (
-                  <div className="absolute inset-0 bg-navy-950/80 flex flex-col items-center justify-center gap-2 text-amberBrand">
-                    <RefreshCw className="w-6 h-6 animate-spin text-amberBrand" />
-                    <span className="text-xs font-bold">Optimizing Image...</span>
-                  </div>
-                ) : (
-                  <div className="absolute inset-0 bg-navy-950/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                    <span className="px-2.5 py-1 rounded-md bg-navy-900/80 text-white text-[11px] font-medium backdrop-blur-xs">
-                      Drag &amp; drop image here or use button below
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {/* Status info */}
-              {coverImage.startsWith('data:') && (
-                <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs">
-                  <span className="flex items-center gap-1.5 font-medium">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    Custom image ready to save
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setCoverImage('/images/financial-independence.svg')}
-                    className="text-[11px] text-slate-400 hover:text-rose-400 underline transition-colors cursor-pointer"
-                  >
-                    Reset
-                  </button>
-                </div>
-              )}
-
-              {/* Upload Button */}
-              <button
-                type="button"
-                onClick={() => coverFileInputRef.current?.click()}
-                disabled={coverUploading}
-                className="w-full flex items-center justify-center gap-2 p-3 rounded-xl border-2 border-dashed border-amberBrand/50 hover:border-amberBrand bg-amberBrand/5 hover:bg-amberBrand/10 text-xs font-bold text-navy-800 dark:text-amberBrand transition-all cursor-pointer shadow-xs disabled:opacity-50"
-              >
-                {coverUploading ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 text-amberBrand animate-spin" />
-                    <span>Processing Image...</span>
-                  </>
-                ) : (
-                  <>
-                    <Upload className="w-4 h-4 text-amberBrand" />
-                    <span>Upload Image from Device</span>
-                  </>
-                )}
-              </button>
-              <input
-                ref={coverFileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/jpg,image/webp,image/gif,image/svg+xml,image/*"
-                onChange={handleCoverUpload}
-                className="hidden"
-              />
-
-              {/* Direct Image URL input */}
-              <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slateBrand dark:text-slate-400 block mb-1">
-                  Or Paste Image URL
-                </label>
-                <input
-                  type="text"
-                  value={coverImage}
-                  onChange={(e) => setCoverImage(e.target.value)}
-                  placeholder="https://... or /images/..."
-                  className="w-full p-2 rounded-lg bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-[11px] font-mono text-navy-800 dark:text-offwhite focus:outline-none focus:border-amberBrand"
-                />
-              </div>
-
-              {/* Quick Preset Illustrations */}
-              <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slateBrand dark:text-slate-400 block mb-1">
-                  Quick Presets
-                </label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setCoverImage('/images/financial-independence.svg')}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-navy-800 hover:border-amberBrand bg-slate-50 dark:bg-navy-950 text-[10px] font-medium text-navy-800 dark:text-slate-300 truncate transition-colors text-center cursor-pointer"
-                  >
-                    Finance
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCoverImage('/images/insurance-guide.svg')}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-navy-800 hover:border-amberBrand bg-slate-50 dark:bg-navy-950 text-[10px] font-medium text-navy-800 dark:text-slate-300 truncate transition-colors text-center cursor-pointer"
-                  >
-                    Insurance
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCoverImage('/images/second-order-thinking.svg')}
-                    className="p-1.5 rounded-lg border border-slate-200 dark:border-navy-800 hover:border-amberBrand bg-slate-50 dark:bg-navy-950 text-[10px] font-medium text-navy-800 dark:text-slate-300 truncate transition-colors text-center cursor-pointer"
-                  >
-                    Psychology
-                  </button>
-                </div>
-              </div>
-
-              {/* Caption */}
-              <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slateBrand dark:text-slate-400 block mb-1">
-                  Cover Caption
-                </label>
-                <input
-                  type="text"
-                  value={coverCaption}
-                  onChange={(e) => setCoverCaption(e.target.value)}
-                  placeholder="Optional image attribution or caption..."
-                  className="w-full p-2 rounded-lg bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-[11px] text-navy-800 dark:text-offwhite focus:outline-none focus:border-amberBrand"
-                />
-              </div>
-            </div>
-          </div>
-
           {/* Author & Bylines */}
           <div className="p-5 rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 space-y-3 shadow-editorial">
             <div className="flex items-center gap-2 border-b border-slate-100 dark:border-navy-800 pb-2">
@@ -1314,6 +1422,44 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
 
         </div>
 
+      </div>
+
+      {/* Sticky Bottom Action Bar for Mobile & Tablet (< lg screens) */}
+      <div className="fixed bottom-0 left-0 right-0 p-3 sm:p-3.5 bg-white/95 dark:bg-navy-950/95 backdrop-blur-md border-t border-slate-200 dark:border-navy-800 z-40 lg:hidden flex items-center justify-between gap-3 shadow-xl">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`w-2 h-2 rounded-full shrink-0 ${hasUnsavedChanges ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
+          <span className="text-[11px] font-medium text-charcoal-500 dark:text-slate-400 truncate">
+            {saving ? 'Saving...' : hasUnsavedChanges ? 'Unsaved' : lastAutosave ? `Saved ${lastAutosave}` : 'Ready'}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleSave('draft')}
+            disabled={saving}
+            className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-navy-700 hover:bg-slate-100 dark:hover:bg-navy-800 text-navy-800 dark:text-slate-300 font-bold text-xs transition-colors cursor-pointer"
+          >
+            Save Draft
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSave('published')}
+            disabled={saving}
+            className="px-4 py-2 rounded-xl bg-navy-800 hover:bg-navy-950 dark:bg-amberBrand dark:hover:bg-amberBrand/90 text-white dark:text-navy-950 font-bold text-xs shadow-md transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            {saving ? (
+              <>
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                <span>Publishing...</span>
+              </>
+            ) : (
+              <>
+                <Send className="w-3.5 h-3.5" />
+                <span>Publish</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
     </div>
   );

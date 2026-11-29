@@ -76,6 +76,13 @@ export async function GET(
       cover = fallbackUrl;
     }
 
+    // 0. Check if a pre-rendered static WebP exists in public/images/covers
+    if (blog?.slug) {
+      const safeSlug = blog.slug.toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/-+/g, '-');
+      const diskCover = serveStaticImage(`/images/covers/${safeSlug}.webp`);
+      if (diskCover) return diskCover;
+    }
+
     // 1. If base64 data URI, convert to binary stream
     if (cover.startsWith('data:')) {
       const match = cover.match(/^data:([^;]+);base64,(.+)$/);
@@ -102,7 +109,9 @@ export async function GET(
     if (cover.startsWith('/')) {
       const staticResp = serveStaticImage(cover);
       if (staticResp) return staticResp;
-      return NextResponse.redirect(new URL(`https://themindupgrade.in${cover}`), 302);
+      const fallbackResp = serveStaticImage(fallbackUrl);
+      if (fallbackResp) return fallbackResp;
+      return NextResponse.redirect(new URL(`https://themindupgrade.in${fallbackUrl}`), 302);
     }
 
     // 4. Default fallback

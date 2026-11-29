@@ -1014,9 +1014,9 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
   }
 
   return (
-    <div className="rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 overflow-hidden shadow-sm flex flex-col h-[650px] sm:h-[720px] max-h-[82vh]">
-      {/* Editor Toolbar - Sticky / Fixed at Top */}
-      <div className="sticky top-0 z-30 shrink-0 p-2.5 sm:p-3 bg-slate-50/98 dark:bg-navy-950/98 backdrop-blur-md border-b border-slate-200 dark:border-navy-800 flex flex-wrap items-center gap-1 shadow-xs">
+    <div className="rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 overflow-hidden shadow-sm flex flex-col h-[480px] sm:h-[580px] lg:h-[680px] max-h-[82vh]">
+      {/* Editor Toolbar - Sticky / Fixed at Top with responsive horizontal scroll on mobile */}
+      <div className="sticky top-0 z-30 shrink-0 p-2 sm:p-2.5 bg-slate-50/98 dark:bg-navy-950/98 backdrop-blur-md border-b border-slate-200 dark:border-navy-800 flex items-center gap-1 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible shadow-xs">
         {/* Typography Controls: Font Style & Font Size */}
         <div className="relative">
           <button
