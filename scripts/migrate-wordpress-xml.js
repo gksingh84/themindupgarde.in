@@ -131,6 +131,24 @@ function decodeHtmlEntities(str = '') {
     .trim();
 }
 
+const startAuthorRegex = /^\s*<p[^>]*>\s*(?:<strong[^>]*>)?\s*\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+(?:\s+\d{4})?\s*(?:<\/strong>)?\s*(?:<strong[^>]*>)?\s*,\s*Gaurav Kumar Singh\s*(?:<\/strong>)?\s*<\/p>\s*/i;
+
+function removeEndLikeSubscribeBlock(html) {
+  if (!html) return '';
+  const likeIdx = html.indexOf('like.gif');
+  if (likeIdx === -1) return html;
+
+  const figStart = html.lastIndexOf('<figure', likeIdx);
+  if (figStart === -1) return html;
+
+  const tail = html.slice(figStart);
+  if (tail.includes('If you found this article valuable') || tail.includes('output-onlinegiftools.gif')) {
+    return html.slice(0, figStart).trimEnd();
+  }
+
+  return html;
+}
+
 // Clean WordPress Gutenberg block comments & shortcodes
 function cleanWordPressContent(html = '') {
   if (!html) return '';
@@ -141,6 +159,10 @@ function cleanWordPressContent(html = '') {
     .replace(/\[caption[^\]]*\]([\s\S]*?)\[\/caption\]/gi, '$1')
     .replace(/\[\/?(gallery|embed|video|audio)[^\]]*\]/gi, '')
     .trim();
+
+  // Strip hardcoded date/author header and redundant end like/subscribe block
+  cleaned = cleaned.replace(startAuthorRegex, '').trimStart();
+  cleaned = removeEndLikeSubscribeBlock(cleaned);
 
   if (!cleaned.includes('<p>') && !cleaned.includes('<div>')) {
     cleaned = cleaned
