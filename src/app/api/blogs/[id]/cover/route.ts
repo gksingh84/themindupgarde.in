@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+import fs from 'fs';
+import path from 'path';
 import { getBlogByIdOrSlugFromDynamoDB, applyDynamoCredsHeader, isDynamoDBConfigured } from '@/lib/dynamodb';
 import { getBlogBySlugServer } from '@/lib/blog-service';
 
@@ -13,6 +15,31 @@ function getCategoryFallback(category?: string): string {
   return '/images/financial-independence.svg';
 }
 
+function serveStaticImage(relativePath: string): Response | null {
+  try {
+    const clean = relativePath.startsWith('/') ? relativePath.slice(1) : relativePath;
+    const filePath = path.join(process.cwd(), 'public', clean);
+    if (fs.existsSync(filePath)) {
+      const buffer = fs.readFileSync(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const contentType =
+        ext === '.svg' ? 'image/svg+xml' :
+        ext === '.webp' ? 'image/webp' :
+        ext === '.png' ? 'image/png' :
+        ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/jpeg';
+      return new Response(buffer, {
+        status: 200,
+        headers: {
+          'Content-Type': contentType,
+          'Content-Length': String(buffer.length),
+          'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+        },
+      });
+    }
+  } catch {}
+  return null;
+}
+
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -23,7 +50,9 @@ export async function GET(
     const decodedId = decodeURIComponent(id || '').trim();
 
     if (!decodedId) {
-      return NextResponse.redirect(new URL('/images/financial-independence.svg', request.url));
+      const resp = serveStaticImage('/images/financial-independence.svg');
+      if (resp) return resp;
+      return NextResponse.redirect(new URL('https://themindupgrade.in/images/financial-independence.svg'), 302);
     }
 
     let blog = null;
@@ -40,14 +69,14 @@ export async function GET(
     }
 
     const fallbackUrl = getCategoryFallback(blog?.category);
+    let cover = (blog?.coverImage || '').trim();
 
-    if (!blog || !blog.coverImage) {
-      return NextResponse.redirect(new URL(fallbackUrl, request.url));
+    // Guard: Break self-referencing proxy loops
+    if (!cover || (cover.startsWith('/api/blogs/') && cover.endsWith('/cover'))) {
+      cover = fallbackUrl;
     }
 
-    const cover = blog.coverImage.trim();
-
-    // 1. If base64 data URI, convert to binary stream with optimal image headers & cache
+    // 1. If base64 data URI, convert to binary stream
     if (cover.startsWith('data:')) {
       const match = cover.match(/^data:([^;]+);base64,(.+)$/);
       if (match) {
@@ -64,20 +93,26 @@ export async function GET(
       }
     }
 
-    // 2. If relative path (/images/...)
-    if (cover.startsWith('/')) {
-      return NextResponse.redirect(new URL(cover, request.url));
+    // 2. If external absolute URL (https://...)
+    if (cover.startsWith('http://') || cover.startsWith('https://')) {
+      return NextResponse.redirect(new URL(cover), 302);
     }
 
-    // 3. If external absolute URL (https://...)
-    if (cover.startsWith('http://') || cover.startsWith('https://')) {
-      return NextResponse.redirect(new URL(cover));
+    // 3. If relative path (/images/...), serve directly from local static assets
+    if (cover.startsWith('/')) {
+      const staticResp = serveStaticImage(cover);
+      if (staticResp) return staticResp;
+      return NextResponse.redirect(new URL(`https://themindupgrade.in${cover}`), 302);
     }
 
     // 4. Default fallback
-    return NextResponse.redirect(new URL(fallbackUrl, request.url));
+    const fallbackResp = serveStaticImage(fallbackUrl);
+    if (fallbackResp) return fallbackResp;
+    return NextResponse.redirect(new URL(`https://themindupgrade.in${fallbackUrl}`), 302);
   } catch (error) {
     console.error('Error serving cover image:', error);
-    return NextResponse.redirect(new URL('/images/financial-independence.svg', request.url));
+    const fallbackResp = serveStaticImage('/images/financial-independence.svg');
+    if (fallbackResp) return fallbackResp;
+    return NextResponse.redirect(new URL('https://themindupgrade.in/images/financial-independence.svg'), 302);
   }
 }

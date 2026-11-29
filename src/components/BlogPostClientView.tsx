@@ -57,11 +57,11 @@ export function BlogPostClientView({
     const targetKey = slug || initialPost?.slug || initialPost?.id || '';
     const decodedKey = decodeURIComponent(targetKey).toLowerCase().trim();
 
-    // 1. Check custom blogs from ClientStorage
+    // 1. Check custom blogs from ClientStorage (only if it has valid content)
     const custom = ClientStorage.getCustomBlog(targetKey) || 
       (initialPost ? ClientStorage.getCustomBlog(initialPost.id || initialPost.slug) : undefined);
 
-    if (custom) {
+    if (custom && custom.content && custom.content.trim()) {
       setPost({
         ...custom,
         views: typeof initialPost?.views === 'number' ? initialPost.views : (custom.views || 0),

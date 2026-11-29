@@ -42,7 +42,26 @@ export async function getBlogsServerAsync(forceRefresh = false): Promise<BlogPos
     try {
       const dynamoBlogs = await getAllBlogsFromDynamoDB();
       if (dynamoBlogs && dynamoBlogs.length > 0) {
-        const targetBlogs = dynamoBlogs.filter((b) => isBlogItem(b));
+        const localBlogs = getBlogsServer();
+        const localMap = new Map(localBlogs.map((b) => [b.id, b]));
+        const localSlugMap = new Map(localBlogs.map((b) => [(b.slug || '').toLowerCase(), b]));
+
+        const targetBlogs = dynamoBlogs.filter((b) => isBlogItem(b)).map((b) => {
+          let content = b.content;
+          let coverImage = b.coverImage;
+          const match = localMap.get(b.id) || localSlugMap.get((b.slug || '').toLowerCase());
+          if ((!content || !content.trim()) && match?.content) {
+            content = match.content;
+          }
+          if ((!coverImage || coverImage.startsWith('/api/blogs/')) && match?.coverImage && !match.coverImage.startsWith('/api/blogs/')) {
+            coverImage = match.coverImage;
+          }
+          return {
+            ...b,
+            content: content || '',
+            coverImage: coverImage || b.coverImage,
+          };
+        });
 
         // Auto-publish any scheduled posts whose scheduledAt has passed
         const isoNow = new Date().toISOString();
@@ -247,7 +266,23 @@ export async function getBlogBySlugServerAsync(slug: string): Promise<BlogPost |
   if (isDynamoDBConfigured()) {
     try {
       const fromDb = await getBlogByIdOrSlugFromDynamoDB(decoded);
-      if (fromDb && (fromDb.content || fromDb.title)) return fromDb;
+      if (fromDb) {
+        // If content is empty/missing, merge from local fallback blogs.json
+        if (!fromDb.content || !fromDb.content.trim()) {
+          const local = getBlogBySlugServer(slug) || getBlogBySlugServer(fromDb.id) || getBlogBySlugServer(fromDb.slug);
+          if (local && local.content) {
+            fromDb.content = local.content;
+          }
+        }
+        // If coverImage is missing or self-referencing proxy route, merge from local fallback
+        if (!fromDb.coverImage || fromDb.coverImage.startsWith('/api/blogs/')) {
+          const local = getBlogBySlugServer(slug) || getBlogBySlugServer(fromDb.id) || getBlogBySlugServer(fromDb.slug);
+          if (local && local.coverImage && !local.coverImage.startsWith('/api/blogs/')) {
+            fromDb.coverImage = local.coverImage;
+          }
+        }
+        return fromDb;
+      }
     } catch (e) {
       console.warn('DynamoDB getBlog warning:', e);
     }
