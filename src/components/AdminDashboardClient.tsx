@@ -7,6 +7,7 @@ import { CATEGORIES } from '@/data/categories';
 import { ClientStorage } from '@/lib/client-storage';
 import { useToast } from '@/context/ToastContext';
 import { formatDateDDMMYYYY } from '@/lib/date-utils';
+import { getCategoryFallbackImage } from '@/lib/image-utils';
 import {
   ShieldCheck,
   Plus,
@@ -1062,7 +1063,7 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
                                 onError={(e) => {
                                   const target = e.currentTarget;
                                   target.onerror = null;
-                                  target.src = '/images/financial-independence.svg';
+                                  target.src = getCategoryFallbackImage(blog.category);
                                 }}
                                 className="w-full h-full object-cover"
                               />

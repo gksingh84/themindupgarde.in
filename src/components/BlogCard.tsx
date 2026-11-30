@@ -6,6 +6,7 @@ import { BlogPost } from '@/types/blog';
 import { ClientStorage } from '@/lib/client-storage';
 import { useToast } from '@/context/ToastContext';
 import { formatDateDDMMYYYY } from '@/lib/date-utils';
+import { getCategoryFallbackImage } from '@/lib/image-utils';
 import { Clock, Bookmark, Share2, ArrowUpRight, Heart, Sparkles, Eye } from 'lucide-react';
 import { ShareModal } from '@/components/ShareModal';
 
@@ -86,7 +87,7 @@ export function BlogCard({ post, featured = false }: BlogCardProps) {
             onError={(e) => {
               const target = e.currentTarget;
               target.onerror = null;
-              target.src = '/images/financial-independence.svg';
+              target.src = getCategoryFallbackImage(post.category);
             }}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700 ease-out"
           />
@@ -201,7 +202,7 @@ export function BlogCard({ post, featured = false }: BlogCardProps) {
             onError={(e) => {
               const target = e.currentTarget;
               target.onerror = null;
-              target.src = '/images/financial-independence.svg';
+              target.src = getCategoryFallbackImage(post.category);
             }}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
           />

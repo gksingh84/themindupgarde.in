@@ -56,7 +56,8 @@ export async function getBlogsServerAsync(forceRefresh = false): Promise<BlogPos
           if ((!content || !content.trim()) && match?.content) {
             content = match.content;
           }
-          if ((!coverImage || coverImage.startsWith('/api/blogs/')) && match?.coverImage && !match.coverImage.startsWith('/api/blogs/')) {
+          // Only fallback to match.coverImage if DynamoDB coverImage is completely empty/whitespace
+          if ((!coverImage || !coverImage.trim()) && match?.coverImage) {
             coverImage = match.coverImage;
           }
           return {
@@ -303,8 +304,8 @@ export async function getBlogBySlugServerAsync(slug: string): Promise<BlogPost |
             fromDb.content = local.content;
           }
         }
-        // If coverImage is missing or self-referencing proxy route, merge from local fallback
-        if (!fromDb.coverImage || fromDb.coverImage.startsWith('/api/blogs/')) {
+        // If coverImage is completely missing, merge from local fallback
+        if (!fromDb.coverImage || !fromDb.coverImage.trim()) {
           const local = getBlogBySlugServer(slug) || getBlogBySlugServer(fromDb.id) || getBlogBySlugServer(fromDb.slug);
           if (local && local.coverImage && !local.coverImage.startsWith('/api/blogs/')) {
             fromDb.coverImage = local.coverImage;

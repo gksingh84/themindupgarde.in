@@ -7,6 +7,7 @@ import { CATEGORIES } from '@/data/categories';
 import { BlogCard } from '@/components/BlogCard';
 import { useToast } from '@/context/ToastContext';
 import { formatDateDDMMYYYY } from '@/lib/date-utils';
+import { getCategoryFallbackImage } from '@/lib/image-utils';
 import { ClientStorage } from '@/lib/client-storage';
 import { 
   ArrowRight, 
@@ -421,7 +422,7 @@ export function HomeClientView({
                       onError={(e) => {
                         const target = e.currentTarget;
                         target.onerror = null;
-                        target.src = '/images/financial-independence.svg';
+                        target.src = getCategoryFallbackImage(post.category);
                       }}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     />

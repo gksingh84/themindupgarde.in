@@ -9,6 +9,7 @@ import {
   BatchWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { BlogPost, Subscriber } from '@/types/blog';
+import { getCategoryFallbackImage } from '@/lib/image-utils';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -308,12 +309,7 @@ export async function getAllBlogsFromDynamoDB(): Promise<BlogPost[] | null> {
           // Serve through lightweight binary image endpoint to keep bulk payload ultra-lightweight (<60KB)
           coverImage = `/api/blogs/${encodeURIComponent(b.id)}/cover`;
         } else if (!coverImage) {
-          const cat = (b.category || '').toLowerCase();
-          if (cat.includes('insurance')) coverImage = '/images/insurance.svg';
-          else if (cat.includes('bank') || cat.includes('finance') || cat.includes('money') || cat.includes('wealth')) coverImage = '/images/banking.svg';
-          else if (cat.includes('psychology') || cat.includes('mind') || cat.includes('habit')) coverImage = '/images/mental-models.svg';
-          else if (cat.includes('deep-work') || cat.includes('productivity')) coverImage = '/images/deep-work.svg';
-          else coverImage = '/images/financial-independence.svg';
+          coverImage = getCategoryFallbackImage(b.category);
         }
 
         return {
@@ -406,6 +402,21 @@ export async function saveBlogToDynamoDB(blog: BlogPost): Promise<boolean> {
       const existing = await getBlogByIdOrSlugFromDynamoDB(blog.id);
       if (existing && existing.coverImage && !existing.coverImage.startsWith('/api/blogs/')) {
         coverImage = existing.coverImage;
+      } else {
+        // Fallback to local catalog or category default if no valid image stored yet
+        try {
+          const localPath = path.join(process.cwd(), 'src', 'data', 'blogs.json');
+          if (fs.existsSync(localPath)) {
+            const list = JSON.parse(fs.readFileSync(localPath, 'utf-8'));
+            const match = list.find((item: any) => item.id === blog.id || (item.slug && item.slug === blog.slug));
+            if (match && match.coverImage && !match.coverImage.startsWith('/api/blogs/')) {
+              coverImage = match.coverImage;
+            }
+          }
+        } catch {}
+        if (!coverImage || (coverImage.startsWith('/api/blogs/') && coverImage.endsWith('/cover'))) {
+          coverImage = getCategoryFallbackImage(blog.category);
+        }
       }
     }
 
@@ -425,7 +436,7 @@ export async function saveBlogToDynamoDB(blog: BlogPost): Promise<boolean> {
       Item: {
         ...blog,
         content: finalContent || '',
-        coverImage: coverImage || '/images/financial-independence.svg',
+        coverImage: coverImage || getCategoryFallbackImage(blog.category),
         type: 'blog',
         updatedAt: new Date().toISOString(),
       },

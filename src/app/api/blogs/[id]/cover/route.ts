@@ -3,17 +3,9 @@ import fs from 'fs';
 import path from 'path';
 import { getBlogByIdOrSlugFromDynamoDB, applyDynamoCredsHeader, isDynamoDBConfigured } from '@/lib/dynamodb';
 import { getBlogBySlugServer } from '@/lib/blog-service';
+import { getCategoryFallbackImage } from '@/lib/image-utils';
 
 export const dynamic = 'force-dynamic';
-
-function getCategoryFallback(category?: string): string {
-  const cat = (category || '').toLowerCase();
-  if (cat.includes('insurance')) return '/images/insurance.svg';
-  if (cat.includes('bank') || cat.includes('finance') || cat.includes('money') || cat.includes('wealth')) return '/images/banking.svg';
-  if (cat.includes('psychology') || cat.includes('mind') || cat.includes('habit')) return '/images/mental-models.svg';
-  if (cat.includes('deep-work') || cat.includes('productivity')) return '/images/deep-work.svg';
-  return '/images/financial-independence.svg';
-}
 
 function serveStaticImage(relativePath: string): Response | null {
   try {
@@ -68,12 +60,17 @@ export async function GET(
       blog = getBlogBySlugServer(decodedId) || null;
     }
 
-    const fallbackUrl = getCategoryFallback(blog?.category);
+    const fallbackUrl = getCategoryFallbackImage(blog?.category);
     let cover = (blog?.coverImage || '').trim();
 
-    // Guard: Break self-referencing proxy loops
+    // Guard: Break self-referencing proxy loops (e.g. if DB stores /api/blogs/[id]/cover)
     if (!cover || (cover.startsWith('/api/blogs/') && cover.endsWith('/cover'))) {
-      cover = fallbackUrl;
+      const local = getBlogBySlugServer(decodedId) || (blog?.slug ? getBlogBySlugServer(blog.slug) : undefined);
+      if (local && local.coverImage && !local.coverImage.startsWith('/api/blogs/')) {
+        cover = local.coverImage;
+      } else {
+        cover = fallbackUrl;
+      }
     }
 
     // 0. Check if a pre-rendered static WebP exists in public/images/covers
@@ -105,16 +102,16 @@ export async function GET(
       return NextResponse.redirect(new URL(cover), 302);
     }
 
-    // 3. If relative path (/images/...), serve directly from local static assets
+    // 3. If relative path (/images/...), serve directly from local static assets or redirect to CDN URL
     if (cover.startsWith('/')) {
       const staticResp = serveStaticImage(cover);
       if (staticResp) return staticResp;
-      const fallbackResp = serveStaticImage(fallbackUrl);
-      if (fallbackResp) return fallbackResp;
-      return NextResponse.redirect(new URL(`https://themindupgrade.in${fallbackUrl}`), 302);
+      // On AWS Lambda / serverless, static assets are hosted directly on CloudFront CDN:
+      // Redirect to the actual asset URL on the origin, NOT the category fallback!
+      return NextResponse.redirect(new URL(`https://themindupgrade.in${cover}`), 302);
     }
 
-    // 4. Default fallback
+    // 4. Default category fallback
     const fallbackResp = serveStaticImage(fallbackUrl);
     if (fallbackResp) return fallbackResp;
     return NextResponse.redirect(new URL(`https://themindupgrade.in${fallbackUrl}`), 302);

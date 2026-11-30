@@ -6,6 +6,7 @@ import { BlogPost, Comment } from '@/types/blog';
 import { ClientStorage } from '@/lib/client-storage';
 import { useToast } from '@/context/ToastContext';
 import { formatDateDDMMYYYY } from '@/lib/date-utils';
+import { getCategoryFallbackImage } from '@/lib/image-utils';
 import { ShareModal } from '@/components/ShareModal';
 import {
   Clock,
@@ -579,7 +580,7 @@ export function BlogPostClientView({
               onError={(e) => {
                 const target = e.currentTarget;
                 target.onerror = null;
-                target.src = '/images/financial-independence.svg';
+                target.src = getCategoryFallbackImage(post.category);
               }}
               className="w-full h-auto max-h-[520px] object-cover"
             />
