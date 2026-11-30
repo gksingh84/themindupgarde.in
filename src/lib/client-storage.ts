@@ -178,8 +178,21 @@ export const ClientStorage = {
     if (typeof window === 'undefined') return;
     const custom = this.getCustomBlogs();
     const key = blog.id || blog.slug;
+    // CRITICAL: Never replace existing content with empty/whitespace content
+    if (custom[key] && custom[key].content && (!blog.content || !blog.content.trim())) {
+      blog = { ...blog, content: custom[key].content };
+    }
     custom[key] = blog;
-    localStorage.setItem(CUSTOM_BLOGS_KEY, JSON.stringify(custom));
+    try {
+      localStorage.setItem(CUSTOM_BLOGS_KEY, JSON.stringify(custom));
+    } catch {}
+
+    // Safeguard backup: persist immutable emergency backups by ID, slug, and last-saved
+    try {
+      if (blog.id) localStorage.setItem(`tmu_backup_${blog.id}`, JSON.stringify(blog));
+      if (blog.slug) localStorage.setItem(`tmu_backup_${blog.slug}`, JSON.stringify(blog));
+      localStorage.setItem('tmu_last_saved_article', JSON.stringify(blog));
+    } catch {}
 
     // Ensure it is removed from deleted list if re-saved
     const deleted = this.getDeletedBlogIds();
@@ -187,21 +200,29 @@ export const ClientStorage = {
     localStorage.setItem(DELETED_BLOGS_KEY, JSON.stringify(filtered));
   },
   getCustomBlog(idOrSlug: string): BlogPost | undefined {
-    if (typeof window === 'undefined') return undefined;
+    if (typeof window === 'undefined' || !idOrSlug) return undefined;
     const custom = this.getCustomBlogs();
     if (custom[idOrSlug]) return custom[idOrSlug];
-    return Object.values(custom).find((b) => b.id === idOrSlug || b.slug === idOrSlug);
+    const match = Object.values(custom).find((b) => b.id === idOrSlug || b.slug === idOrSlug);
+    if (match) return match;
+
+    // Check emergency backup
+    try {
+      const raw = localStorage.getItem(`tmu_backup_${idOrSlug}`);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+
+    return undefined;
   },
 
   // Merged Blogs for Editorial Views
   getMergedBlogs(initialBlogs: BlogPost[] = []): BlogPost[] {
     if (typeof window === 'undefined') return initialBlogs;
 
-    // One-time cleanup: remove any cached custom blogs that are invalid, ghost/untitled, or match initialBlogs
+    // One-time cleanup: remove invalid/ghost items, but PRESERVE any item that has valid content
     try {
       const customMap = this.getCustomBlogs();
-      const initialKeys = new Set(initialBlogs.map((b) => b.id));
-      const initialSlugs = new Set(initialBlogs.map((b) => b.slug));
+      const initialMap = new Map(initialBlogs.map((b) => [b.id, b]));
       let changed = false;
       for (const k in customMap) {
         const blog = customMap[k];
@@ -213,9 +234,16 @@ export const ClientStorage = {
           String(blog.id).startsWith('comment#') ||
           (blog.title || '').trim().toLowerCase() === 'untitled article' ||
           (blog.title || '').trim().toLowerCase() === 'untitled post' ||
-          (!blog.title && !blog.content && !blog.slug) ||
-          (initialBlogs.length > 0 && (initialKeys.has(blog.id) || initialSlugs.has(blog.slug)))
+          (!blog.title && !blog.content && !blog.slug)
         ) {
+          delete customMap[k];
+          changed = true;
+          continue;
+        }
+
+        // Only prune from customMap if initialBlogs has this blog AND the server blog already contains full content
+        const serverMatch = initialMap.get(blog.id) || initialBlogs.find((b) => b.slug === blog.slug);
+        if (serverMatch && serverMatch.content && serverMatch.content.trim()) {
           delete customMap[k];
           changed = true;
         }
@@ -228,7 +256,8 @@ export const ClientStorage = {
     const customMap = this.getCustomBlogs();
     const deletedIds = this.getDeletedBlogIds();
 
-    // When initialBlogs is provided from the server/DynamoDB, server data is authoritative!
+    // When initialBlogs is provided from the server/DynamoDB, server data is authoritative,
+    // but if server blog has stripped content (''), merge content from local storage backup!
     if (initialBlogs && initialBlogs.length > 0) {
       const initialKeys = new Set(initialBlogs.map((b) => b.id));
       const initialSlugs = new Set(initialBlogs.map((b) => b.slug));
@@ -248,10 +277,18 @@ export const ClientStorage = {
         }
       });
 
-      // Filter out deleted blogs
-      const filtered = initialBlogs.filter(
-        (b) => !deletedIds.includes(b.id) && !deletedIds.includes(b.slug)
-      );
+      // Filter out deleted blogs and merge local content if server blog was stripped
+      const filtered = initialBlogs
+        .filter((b) => !deletedIds.includes(b.id) && !deletedIds.includes(b.slug))
+        .map((b) => {
+          if (!b.content || !b.content.trim()) {
+            const localCustom = customMap[b.id] || customMap[b.slug] || Object.values(customMap).find((c) => c.id === b.id || c.slug === b.slug);
+            if (localCustom && localCustom.content && localCustom.content.trim()) {
+              return { ...b, content: localCustom.content };
+            }
+          }
+          return b;
+        });
 
       return [...offlineOnly, ...filtered];
     }

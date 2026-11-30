@@ -327,7 +327,37 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
       setCoverImage(post.coverImage || '/images/financial-independence.svg');
       setCoverCaption(post.coverCaption || '');
       setExcerpt(post.excerpt || '');
-      setContent(post.content || '');
+      let initialContent = post.content || '';
+      if (!initialContent.trim()) {
+        try {
+          const backupKeys = [
+            lookupKey ? `tmu_backup_${lookupKey}` : null,
+            post.id ? `tmu_backup_${post.id}` : null,
+            post.slug ? `tmu_backup_${post.slug}` : null,
+            lookupKey ? `tmu_draft_edit_${lookupKey}` : null,
+            'tmu_last_saved_article',
+            'tmu_draft_new',
+          ].filter(Boolean) as string[];
+
+          for (const bk of backupKeys) {
+            const raw = localStorage.getItem(bk);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (parsed && parsed.content && parsed.content.trim()) {
+                if (
+                  parsed.id === post.id ||
+                  parsed.slug === post.slug ||
+                  (parsed.title && post.title && parsed.title.toLowerCase() === post.title.toLowerCase())
+                ) {
+                  initialContent = parsed.content;
+                  break;
+                }
+              }
+            }
+          }
+        } catch {}
+      }
+      setContent(initialContent);
       if (post.author && typeof post.author === 'object') {
         setAuthorName(post.author.name || 'Gaurav Kumar Singh');
         setAuthorRole(post.author.role || 'Founder & Author');
@@ -609,6 +639,16 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
       return;
     }
 
+    const textOnly = content.replace(/<[^>]*>/g, '').trim();
+    if (textOnly.length < 5) {
+      const confirmEmpty = window.confirm(
+        'Warning: The main article content appears to be empty! Are you sure you want to save or publish without any content?'
+      );
+      if (!confirmEmpty) {
+        return;
+      }
+    }
+
     setSaving(true);
     const finalStatus = targetStatus || status;
 
@@ -670,6 +710,20 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
       });
 
       if (res.ok) {
+        let serverBlog: any = null;
+        try {
+          serverBlog = await res.json();
+        } catch {}
+        const finalId = (serverBlog && serverBlog.id) || targetId || String(Date.now());
+        const savedRecord: BlogPost = {
+          ...(initialPost || {}),
+          ...postPayload,
+          ...(serverBlog || {}),
+          id: finalId,
+          content: content, // Always preserve the author's full content in local record
+        } as BlogPost;
+        ClientStorage.saveBlog(savedRecord);
+
         try {
           localStorage.removeItem(draftStorageKey);
         } catch {}
@@ -687,6 +741,7 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
           ...(initialPost || {}),
           ...postPayload,
           id: targetId || String(Date.now()),
+          content: content,
         } as BlogPost;
         ClientStorage.saveBlog(savedRecord);
         try {
@@ -703,7 +758,8 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
       const savedRecord: BlogPost = {
         ...(initialPost || {}),
         ...postPayload,
-        id: (initialPost && initialPost.id) || String(Date.now()),
+        id: (initialPost && initialPost.id) || postId || String(Date.now()),
+        content: content,
       } as BlogPost;
       ClientStorage.saveBlog(savedRecord);
       try {

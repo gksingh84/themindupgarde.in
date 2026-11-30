@@ -425,9 +425,20 @@ export async function saveBlogToDynamoDB(blog: BlogPost): Promise<boolean> {
     // Guard: Never wipe out existing content if incoming blog has empty content
     let finalContent = blog.content;
     if (!finalContent || !finalContent.trim()) {
-      const existing = await getBlogByIdOrSlugFromDynamoDB(blog.id);
+      const existing = (await getBlogByIdOrSlugFromDynamoDB(blog.id)) || (blog.slug ? await getBlogByIdOrSlugFromDynamoDB(blog.slug) : null);
       if (existing && existing.content && existing.content.trim()) {
         finalContent = existing.content;
+      } else {
+        try {
+          const localPath = path.join(process.cwd(), 'src', 'data', 'blogs.json');
+          if (fs.existsSync(localPath)) {
+            const list = JSON.parse(fs.readFileSync(localPath, 'utf-8'));
+            const match = list.find((item: any) => item.id === blog.id || (item.slug && item.slug === blog.slug));
+            if (match && match.content && match.content.trim()) {
+              finalContent = match.content;
+            }
+          }
+        } catch {}
       }
     }
 
@@ -612,9 +623,41 @@ export async function saveBlogsToDynamoDBDetailed(
     let savedCount = 0;
     for (const blog of blogs) {
       if (!blog || !blog.id) continue;
+
+      // CRITICAL GUARD: Never wipe out existing content if incoming blog has empty/whitespace content
+      let finalContent = blog.content;
+      if (!finalContent || !finalContent.trim()) {
+        const existing = await getBlogByIdOrSlugFromDynamoDB(blog.id);
+        if (existing && existing.content && existing.content.trim()) {
+          finalContent = existing.content;
+        } else {
+          try {
+            const localPath = path.join(process.cwd(), 'src', 'data', 'blogs.json');
+            if (fs.existsSync(localPath)) {
+              const list = JSON.parse(fs.readFileSync(localPath, 'utf-8'));
+              const match = list.find((item: any) => item.id === blog.id || (item.slug && item.slug === blog.slug));
+              if (match && match.content && match.content.trim()) {
+                finalContent = match.content;
+              }
+            }
+          } catch {}
+        }
+      }
+
+      // CRITICAL GUARD: Never wipe out existing cover image with self-referencing proxy or fallback
+      let coverImage = blog.coverImage;
+      if (!coverImage || (coverImage.startsWith('/api/blogs/') && coverImage.endsWith('/cover'))) {
+        const existing = await getBlogByIdOrSlugFromDynamoDB(blog.id);
+        if (existing && existing.coverImage && !existing.coverImage.startsWith('/api/blogs/')) {
+          coverImage = existing.coverImage;
+        }
+      }
+
       const cleanItem: any = {
         ...blog,
         id: String(blog.id),
+        content: finalContent || '',
+        coverImage: coverImage || getCategoryFallbackImage(blog.category),
         type: 'blog',
         slug: String(blog.slug || `post-${blog.id}`),
         updatedAt: new Date().toISOString(),

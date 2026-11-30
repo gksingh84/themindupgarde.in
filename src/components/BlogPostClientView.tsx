@@ -74,8 +74,55 @@ export function BlogPostClientView({
       if (initialPost.status === 'draft' && !admin) {
         setNotFound(true);
       } else {
-        setPost(initialPost);
+        let resolvedContent = initialPost.content;
+        if (!resolvedContent || !resolvedContent.trim()) {
+          try {
+            const backupKeys = [
+              `tmu_backup_${targetKey}`,
+              initialPost.id ? `tmu_backup_${initialPost.id}` : null,
+              initialPost.slug ? `tmu_backup_${initialPost.slug}` : null,
+              initialPost.id ? `tmu_draft_edit_${initialPost.id}` : null,
+              'tmu_last_saved_article',
+              'tmu_draft_new',
+            ].filter(Boolean) as string[];
+
+            for (const bk of backupKeys) {
+              const raw = localStorage.getItem(bk);
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.content && parsed.content.trim()) {
+                  if (
+                    parsed.id === initialPost.id ||
+                    parsed.slug === initialPost.slug ||
+                    (parsed.title && initialPost.title && parsed.title.toLowerCase() === initialPost.title.toLowerCase())
+                  ) {
+                    resolvedContent = parsed.content;
+                    break;
+                  }
+                }
+              }
+            }
+          } catch {}
+        }
+
+        setPost({
+          ...initialPost,
+          content: resolvedContent || initialPost.content || '',
+        });
         setNotFound(false);
+
+        // If content was empty, fetch the authoritative post from the server single-blog endpoint
+        if (!resolvedContent || !resolvedContent.trim()) {
+          const fetchId = initialPost.id || initialPost.slug;
+          fetch(`/api/blogs/${encodeURIComponent(fetchId)}`)
+            .then((res) => res.json())
+            .then((fresh) => {
+              if (fresh && fresh.content && fresh.content.trim()) {
+                setPost((prev) => (prev ? { ...prev, content: fresh.content } : fresh));
+              }
+            })
+            .catch(() => {});
+        }
       }
       setLoading(false);
     } else {

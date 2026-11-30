@@ -4,6 +4,7 @@ import {
   isDynamoDBConfigured,
   saveBlogsToDynamoDBDetailed,
   getAllBlogsFromDynamoDB,
+  getBlogByIdOrSlugFromDynamoDB,
   getDynamoTableName,
   getDynamoRegion,
   getDynamoAccessKeyId,
@@ -107,13 +108,29 @@ export async function POST(request: Request) {
       });
       const mergedServer = serverBlogs.map((sb) => {
         const match = clientMap.get(sb.id) || clientMap.get(sb.slug);
-        return match ? { ...sb, ...match } : sb;
+        if (!match) return sb;
+        // Never allow empty client content to overwrite server content
+        const finalContent = (match.content && match.content.trim()) ? match.content : sb.content;
+        return { ...sb, ...match, content: finalContent };
       });
       const serverIds = new Set(serverBlogs.map((b) => b.id));
       const serverSlugs = new Set(serverBlogs.map((b) => b.slug));
       const newFromClient = clientBlogs.filter(
         (b) => !serverIds.has(b.id) && !serverSlugs.has(b.slug)
       );
+
+      // Preserve existing content for newly authored blogs if client submitted stripped content
+      for (const nb of newFromClient) {
+        if (!nb.content || !nb.content.trim()) {
+          try {
+            const existing = await getBlogByIdOrSlugFromDynamoDB(nb.id);
+            if (existing && existing.content && existing.content.trim()) {
+              nb.content = existing.content;
+            }
+          } catch {}
+        }
+      }
+
       blogsToSync = [...mergedServer, ...newFromClient];
     } else {
       blogsToSync = serverBlogs;

@@ -73,16 +73,22 @@ export async function PUT(
     }
 
     const currentBlog = await getBlogBySlugServerAsync(decodedId) || blogs[index];
-    const finalContent =
-      updates.content !== undefined && updates.content.trim() !== ''
-        ? updates.content
-        : currentBlog.content || blogs[index].content || '';
+    const hasIncomingContent = typeof updates.content === 'string' && updates.content.trim() !== '';
+    const finalContent: string = (hasIncomingContent && typeof updates.content === 'string')
+      ? updates.content
+      : (currentBlog?.content || blogs[index]?.content || '');
+
+    let finalCoverImage = updates.coverImage !== undefined ? updates.coverImage : (currentBlog?.coverImage || blogs[index]?.coverImage);
+    if ((!finalCoverImage || (finalCoverImage.startsWith('/api/blogs/') && finalCoverImage.endsWith('/cover'))) && currentBlog?.coverImage && !currentBlog.coverImage.startsWith('/api/blogs/')) {
+      finalCoverImage = currentBlog.coverImage;
+    }
 
     const updatedBlog: BlogPost = {
       ...blogs[index],
       ...updates,
       content: finalContent,
-      excerpt: updates.excerpt !== undefined ? (updates.excerpt || updates.subtitle || '') : (updates.subtitle || blogs[index].excerpt),
+      coverImage: finalCoverImage || blogs[index]?.coverImage || '/images/deep-work.svg',
+      excerpt: updates.excerpt !== undefined ? (updates.excerpt || updates.subtitle || '') : (updates.subtitle || blogs[index].excerpt || ''),
       publishedAt: updates.publishedAt ? formatDateDDMMYYYY(updates.publishedAt) : blogs[index].publishedAt,
     };
 
