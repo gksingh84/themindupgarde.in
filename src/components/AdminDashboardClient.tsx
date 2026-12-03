@@ -708,11 +708,7 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
                 className="w-full p-3 rounded-xl bg-slate-50 dark:bg-navy-950 border border-slate-200 dark:border-navy-800 text-sm text-navy-800 dark:text-offwhite focus:outline-none focus:border-amberBrand"
               />
               <span className="text-[10px] text-charcoal-500 mt-1 block">
-                {isDefaultPassword ? (
-                  <>Default password: <code>adminpassword@7531</code></>
-                ) : (
-                  <>Enter your custom administrator password</>
-                )}
+                Enter your administrator password
               </span>
             </div>
 

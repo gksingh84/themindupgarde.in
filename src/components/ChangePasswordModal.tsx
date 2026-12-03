@@ -223,9 +223,6 @@ export function ChangePasswordModal({
                 {showCurrent ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
-            <span className="text-[10px] text-charcoal-500 mt-1 block">
-              Default password is <code>adminpassword@7531</code>
-            </span>
           </div>
 
           {/* New Password */}

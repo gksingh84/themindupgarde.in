@@ -619,10 +619,11 @@ export async function sendSubscriberNewsletterCampaign(params: {
     (s) => s && s.email && s.status !== 'unsubscribed'
   );
 
+  // Always use canonical production domain for subscriber links so URLs match sender reputation
   const siteOrigin =
-    (params.origin && /^https?:\/\//.test(params.origin)
+    params.origin && params.origin.includes('themindupgrade.in')
       ? params.origin.replace(/\/+$/, '')
-      : '') || 'https://themindupgrade.in';
+      : 'https://themindupgrade.in';
 
   const campaignId = `campaign#${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const targetArticleUrl = `${siteOrigin}/blog/${encodeURIComponent(params.blogSlug)}`;
@@ -632,9 +633,15 @@ export async function sendSubscriberNewsletterCampaign(params: {
   let lastError: string | null = null;
 
   if (transporter && activeSubscribers.length > 0) {
-    // Process in small batches of 5 to respect Gmail / SMTP rate limits
-    const BATCH_SIZE = 5;
+    const fromEmail = settings.smtpUser || settings.adminEmail || 'mindupgrade.support@gmail.com';
+    const senderLabel = settings.senderName || 'The Mind Upgrade';
+
+    // Process in small batches with gentle spacing to protect sender reputation
+    const BATCH_SIZE = 3;
     for (let i = 0; i < activeSubscribers.length; i += BATCH_SIZE) {
+      if (i > 0) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
       const batch = activeSubscribers.slice(i, i + BATCH_SIZE);
       const results = await Promise.allSettled(
         batch.map(async (sub) => {
@@ -646,57 +653,66 @@ export async function sendSubscriberNewsletterCampaign(params: {
             .slice(0, 12);
 
           const openPixelUrl = `${siteOrigin}/api/analytics/email/open?c=${encodeURIComponent(campaignId)}&r=${recipientHash}`;
-          const trackedClickUrl = `${siteOrigin}/api/analytics/email/click?c=${encodeURIComponent(campaignId)}&r=${recipientHash}&url=${encodeURIComponent(targetArticleUrl)}`;
+          const trackedClickUrl = `${siteOrigin}/api/analytics/email/click?c=${encodeURIComponent(campaignId)}&r=${recipientHash}&slug=${encodeURIComponent(params.blogSlug)}`;
+          const unsubscribeUrl = `${siteOrigin}/api/subscribers/unsubscribe?e=${encodeURIComponent(cleanEmail)}`;
           const recipientName = sub.name || cleanEmail.split('@')[0];
 
           const htmlBody = `
             <!DOCTYPE html>
-            <html>
+            <html lang="en">
               <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <style>
-                  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #fafaf7; margin: 0; padding: 24px 12px; color: #1e293b; }
-                  .card { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06); }
-                  .header { background: #0e1724; padding: 26px 28px; border-bottom: 3px solid #f59e0b; }
-                  .header-brand { font-size: 12px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase; color: #f59e0b; margin: 0 0 6px 0; }
-                  .header h1 { margin: 0; font-size: 20px; font-weight: 800; color: #ffffff; }
-                  .content { padding: 28px; }
-                  .greeting { font-size: 14px; color: #475569; margin: 0 0 14px 0; }
-                  .title { font-size: 22px; line-height: 1.3; font-weight: 800; color: #0f172a; margin: 0 0 12px 0; }
-                  .meta { font-size: 12px; color: #64748b; margin: 0 0 18px 0; }
-                  .excerpt { font-size: 15px; line-height: 1.65; color: #334155; background: #f8fafc; border-left: 4px solid #f59e0b; padding: 14px 16px; border-radius: 8px; margin: 0 0 24px 0; }
-                  .cta { display: inline-block; padding: 13px 26px; background: #0e1724; color: #ffffff !important; text-decoration: none; font-size: 14px; font-weight: 700; border-radius: 10px; }
-                  .footer { padding: 18px 28px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; text-align: center; line-height: 1.5; }
-                </style>
+                <title>${params.blogTitle}</title>
               </head>
-              <body>
-                <div class="card">
-                  <div class="header">
-                    <p class="header-brand">The Mind Upgrade</p>
-                    <h1>New Publication Alert</h1>
-                  </div>
-                  <div class="content">
-                    <p class="greeting">Hi ${recipientName},</p>
-                    <h2 class="title">${params.blogTitle}</h2>
-                    <p class="meta">By ${params.authorName || 'Gaurav Kumar Singh'}</p>
-                    ${params.excerpt ? `<div class="excerpt">${params.excerpt}</div>` : ''}
-                    <a href="${trackedClickUrl}" class="cta">Read Full Article &rarr;</a>
-                  </div>
-                  <div class="footer">
-                    You received this because you subscribed to <strong>The Mind Upgrade</strong> (${siteOrigin}).
-                  </div>
-                </div>
-                <img src="${openPixelUrl}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;" />
+              <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background-color:#fafaf7;margin:0;padding:24px 12px;color:#1e293b;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:14px;border:1px solid #e2e8f0;overflow:hidden;">
+                  <tr>
+                    <td style="padding:22px 28px;border-bottom:2px solid #e5a64b;background:#ffffff;">
+                      <p style="margin:0;font-size:12px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#14243a;">The Mind Upgrade</p>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding:28px;">
+                      <p style="font-size:14px;color:#475569;margin:0 0 14px 0;">Hi ${recipientName},</p>
+                      <p style="font-size:14px;color:#475569;margin:0 0 18px 0;">We just published a new piece on The Mind Upgrade that you might enjoy:</p>
+                      <h2 style="font-size:21px;line-height:1.35;font-weight:700;color:#0f172a;margin:0 0 8px 0;">
+                        <a href="${trackedClickUrl}" style="color:#0f172a;text-decoration:none;">${params.blogTitle}</a>
+                      </h2>
+                      <p style="font-size:12px;color:#64748b;margin:0 0 16px 0;">By ${params.authorName || 'Gaurav Kumar Singh'}</p>
+                      ${
+                        params.excerpt
+                          ? `<p style="font-size:15px;line-height:1.65;color:#334155;background:#f8fafc;border-left:3px solid #e5a64b;padding:12px 16px;margin:0 0 22px 0;">${params.excerpt}</p>`
+                          : ''
+                      }
+                      <p style="margin:0 0 8px 0;">
+                        <a href="${trackedClickUrl}" style="display:inline-block;padding:12px 24px;background:#14243a;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;border-radius:8px;">Read the full article</a>
+                      </p>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding:18px 28px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#64748b;line-height:1.6;">
+                      You are receiving this email because you subscribed to updates at <a href="${siteOrigin}" style="color:#405b78;text-decoration:underline;">themindupgrade.in</a>.<br/>
+                      If you prefer not to receive future articles, you can <a href="${unsubscribeUrl}" style="color:#405b78;text-decoration:underline;">unsubscribe here</a> anytime.
+                      <img src="${openPixelUrl}" width="1" height="1" alt="" style="width:1px;height:1px;border:0;opacity:0.01;display:inline-block;" />
+                    </td>
+                  </tr>
+                </table>
               </body>
             </html>
           `;
 
           await transporter.sendMail({
-            from: `"${settings.senderName || 'The Mind Upgrade'}" <${settings.smtpUser || settings.adminEmail}>`,
+            from: `"${senderLabel}" <${fromEmail}>`,
+            replyTo: settings.adminEmail || fromEmail,
             to: cleanEmail,
-            subject: `${params.blogTitle} | The Mind Upgrade`,
-            text: `Hi ${recipientName},\n\nNew article on The Mind Upgrade:\n${params.blogTitle}\n\n${params.excerpt || ''}\n\nRead here: ${trackedClickUrl}`,
+            subject: `${params.blogTitle} — The Mind Upgrade`,
+            headers: {
+              'List-Unsubscribe': `<${unsubscribeUrl}>`,
+              'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+              'X-Entity-Ref-ID': campaignId,
+            },
+            text: `Hi ${recipientName},\n\nWe just published a new article on The Mind Upgrade:\n\n${params.blogTitle}\nBy ${params.authorName || 'Gaurav Kumar Singh'}\n\n${params.excerpt ? `${params.excerpt}\n\n` : ''}Read the full article:\n${targetArticleUrl}\n\n---\nUnsubscribe: ${unsubscribeUrl}`,
             html: htmlBody,
           });
         })
