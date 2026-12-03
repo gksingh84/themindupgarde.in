@@ -10,6 +10,8 @@ import { BlogPost } from '@/types/blog';
 import { formatDateDDMMYYYY } from '@/lib/date-utils';
 import { applyDynamoCredsHeader } from '@/lib/dynamodb';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -23,7 +25,11 @@ export async function GET(
     return NextResponse.json({ error: 'Blog not found' }, { status: 404 });
   }
 
-  return NextResponse.json(blog);
+  return NextResponse.json(blog, {
+    headers: {
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+    },
+  });
 }
 
 export async function PUT(
@@ -90,12 +96,15 @@ export async function PUT(
       coverImage: finalCoverImage || blogs[index]?.coverImage || '/images/deep-work.svg',
       excerpt: updates.excerpt !== undefined ? (updates.excerpt || updates.subtitle || '') : (updates.subtitle || blogs[index].excerpt || ''),
       publishedAt: updates.publishedAt ? formatDateDDMMYYYY(updates.publishedAt) : blogs[index].publishedAt,
+      updatedAt: new Date().toISOString(),
     };
 
     await saveBlogServerAsync(updatedBlog);
     try {
       revalidatePath('/');
       revalidatePath('/admin');
+      revalidatePath(`/blog/${updatedBlog.slug}`);
+      revalidatePath(`/admin/edit/${updatedBlog.id}`);
     } catch {}
     return NextResponse.json(updatedBlog);
   } catch (err) {

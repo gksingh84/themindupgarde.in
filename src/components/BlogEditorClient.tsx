@@ -253,6 +253,7 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
   const [activeMobileTab, setActiveMobileTab] = useState<'content' | 'settings'>('content');
   const isLoadedRef = useRef(false);
   const hasRestoredDraftRef = useRef(false);
+  const hasUnsavedChangesRef = useRef(false);
 
   const draftStorageKey = isEditing && (postId || (initialPost && (initialPost.id || initialPost.slug)))
     ? `tmu_draft_edit_${postId || (initialPost && (initialPost.id || initialPost.slug))}`
@@ -310,30 +311,44 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
     setIsAuthenticated(ClientStorage.isAdminAuthenticated());
     const lookupKey = postId || (initialPost ? initialPost.id || initialPost.slug : '');
     const custom = lookupKey ? ClientStorage.getCustomBlog(lookupKey) : null;
-    const post = custom || initialPost;
 
-    if (post) {
-      setTitle(post.title || '');
-      setSubtitle(post.subtitle || '');
-      setSlug(post.slug || '');
-      setCategory(post.category || 'Personal Finance');
-      setSubcategory(post.subcategory || '');
-      const postTags = Array.isArray(post.tags)
-        ? post.tags.join(', ')
-        : typeof post.tags === 'string'
-          ? post.tags
+    // Server post (initialPost from DynamoDB) is authoritative unless local custom is strictly newer
+    const serverTs = initialPost?.updatedAt ? Date.parse(initialPost.updatedAt) : 0;
+    const customTs = custom?.updatedAt ? Date.parse(custom.updatedAt) : 0;
+    const useCustom = Boolean(
+      custom &&
+      custom.content?.trim() &&
+      (!initialPost || !initialPost.content?.trim() || (customTs > 0 && serverTs > 0 && customTs > serverTs + 2000))
+    );
+    const post = useCustom ? custom : (initialPost || custom);
+
+    if (initialPost && custom && !useCustom && initialPost.content?.trim()) {
+      // Purge stale local override so older device edits don't shadow newer desktop/cloud edits
+      ClientStorage.removeCustomBlog(lookupKey);
+    }
+
+    const applyPostFieldsToState = (p: BlogPost) => {
+      setTitle(p.title || '');
+      setSubtitle(p.subtitle || '');
+      setSlug(p.slug || '');
+      setCategory(p.category || 'Personal Finance');
+      setSubcategory(p.subcategory || '');
+      const pTags = Array.isArray(p.tags)
+        ? p.tags.join(', ')
+        : typeof p.tags === 'string'
+          ? p.tags
           : '';
-      setTagsInput(postTags);
-      setCoverImage(post.coverImage || '/images/financial-independence.svg');
-      setCoverCaption(post.coverCaption || '');
-      setExcerpt(post.excerpt || '');
-      let initialContent = post.content || '';
-      if (!initialContent.trim()) {
+      setTagsInput(pTags);
+      setCoverImage(p.coverImage || '/images/financial-independence.svg');
+      setCoverCaption(p.coverCaption || '');
+      setExcerpt(p.excerpt || '');
+      let resolvedContent = p.content || '';
+      if (!resolvedContent.trim()) {
         try {
           const backupKeys = [
             lookupKey ? `tmu_backup_${lookupKey}` : null,
-            post.id ? `tmu_backup_${post.id}` : null,
-            post.slug ? `tmu_backup_${post.slug}` : null,
+            p.id ? `tmu_backup_${p.id}` : null,
+            p.slug ? `tmu_backup_${p.slug}` : null,
             lookupKey ? `tmu_draft_edit_${lookupKey}` : null,
             'tmu_last_saved_article',
             'tmu_draft_new',
@@ -345,11 +360,11 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
               const parsed = JSON.parse(raw);
               if (parsed && parsed.content && parsed.content.trim()) {
                 if (
-                  parsed.id === post.id ||
-                  parsed.slug === post.slug ||
-                  (parsed.title && post.title && parsed.title.toLowerCase() === post.title.toLowerCase())
+                  parsed.id === p.id ||
+                  parsed.slug === p.slug ||
+                  (parsed.title && p.title && parsed.title.toLowerCase() === p.title.toLowerCase())
                 ) {
-                  initialContent = parsed.content;
+                  resolvedContent = parsed.content;
                   break;
                 }
               }
@@ -357,26 +372,31 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
           }
         } catch {}
       }
-      setContent(initialContent);
-      if (post.author && typeof post.author === 'object') {
-        setAuthorName(post.author.name || 'Gaurav Kumar Singh');
-        setAuthorRole(post.author.role || 'Founder & Author');
-        setAuthorAvatar(post.author.avatar || '/images/gaurav-kumar-singh.jpg');
-        setAuthorBio(post.author.bio || '');
-        setShowAuthorPhoto(post.author.showPhoto !== false);
+      setContent(resolvedContent);
+      if (p.author && typeof p.author === 'object') {
+        setAuthorName(p.author.name || 'Gaurav Kumar Singh');
+        setAuthorRole(p.author.role || 'Founder & Author');
+        setAuthorAvatar(p.author.avatar || '/images/gaurav-kumar-singh.jpg');
+        setAuthorBio(p.author.bio || '');
+        setShowAuthorPhoto(p.author.showPhoto !== false);
       }
-      setStatus(post.status || 'published');
-      setFeatured(Boolean(post.featured));
-      setEditorsPick(Boolean(post.editorsPick));
-      if (post.publishedAt) setPublishedAt(toInputDateFormat(post.publishedAt));
-      if (post.scheduledAt) setScheduledAt(post.scheduledAt);
-      if (post.seo && typeof post.seo === 'object') {
-        setMetaTitle(post.seo.metaTitle || '');
-        setMetaDescription(post.seo.metaDescription || '');
+      setStatus(p.status || 'published');
+      setFeatured(Boolean(p.featured));
+      setEditorsPick(Boolean(p.editorsPick));
+      if (p.publishedAt) setPublishedAt(toInputDateFormat(p.publishedAt));
+      if (p.scheduledAt) setScheduledAt(p.scheduledAt);
+      if (p.seo && typeof p.seo === 'object') {
+        setMetaTitle(p.seo.metaTitle || '');
+        setMetaDescription(p.seo.metaDescription || '');
       }
+    };
+
+    if (post) {
+      applyPostFieldsToState(post);
     }
 
-    // Check for auto-saved draft in browser storage
+    // Check for auto-saved draft in browser storage — ONLY restore if newer than the saved cloud/server version!
+    let restoredLocalDraft = false;
     try {
       const savedDraftRaw = localStorage.getItem(draftStorageKey);
       if (savedDraftRaw) {
@@ -389,7 +409,12 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
             (draft.coverImage && !draft.coverImage.includes('financial-independence.svg'))
           )
         );
-        if (hasDraftData) {
+        const draftTs = draft?.savedAt ? Date.parse(draft.savedAt) : 0;
+        const postTs = post?.updatedAt ? Date.parse(post.updatedAt) : 0;
+        // If server/cloud post was updated AFTER this device's local draft, discard the stale local draft!
+        const isDraftNewerThanPost = !post || !post.content?.trim() || (postTs === 0 ? true : draftTs > postTs + 2000);
+
+        if (hasDraftData && isDraftNewerThanPost) {
           const isDiffFromPost =
             !post ||
             draft.title !== post.title ||
@@ -423,7 +448,11 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
               setLastAutosave(new Date(draft.savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
             }
             setRestoredFromDraft(true);
+            restoredLocalDraft = true;
           }
+        } else if (hasDraftData && !isDraftNewerThanPost) {
+          // Discard outdated local draft so edits from other devices take effect immediately
+          localStorage.removeItem(draftStorageKey);
         }
       }
     } catch (err) {
@@ -432,6 +461,31 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
       setTimeout(() => {
         isLoadedRef.current = true;
       }, 500);
+    }
+
+    // Revalidate against live DynamoDB endpoint when editing so router cache/bfcache never serves stale formatting
+    if (isEditing && lookupKey && !restoredLocalDraft) {
+      const creds = ClientStorage.getDynamoCreds();
+      const headers: Record<string, string> = {};
+      if (creds) headers['x-dynamo-creds'] = JSON.stringify(creds);
+      fetch(`/api/blogs/${encodeURIComponent(lookupKey)}?t=${Date.now()}`, { cache: 'no-store', headers })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((fresh: BlogPost | null) => {
+          if (fresh && fresh.id && fresh.content && fresh.content.trim() && !hasUnsavedChangesRef.current) {
+            const freshTs = fresh.updatedAt ? Date.parse(fresh.updatedAt) : 0;
+            const loadedTs = post?.updatedAt ? Date.parse(post.updatedAt) : 0;
+            if (freshTs > loadedTs || (!post?.content?.trim() && fresh.content.trim())) {
+              isLoadedRef.current = false;
+              applyPostFieldsToState(fresh);
+              ClientStorage.removeCustomBlog(lookupKey);
+              setHasUnsavedChanges(false);
+              setTimeout(() => {
+                isLoadedRef.current = true;
+              }, 100);
+            }
+          }
+        })
+        .catch(() => {});
     }
   }, [initialPost, postId, draftStorageKey]);
 
@@ -448,6 +502,7 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
 
     if (!hasMeaningfulContent) return;
 
+    hasUnsavedChangesRef.current = true;
     setHasUnsavedChanges(true);
 
     const timer = setTimeout(() => {
@@ -583,7 +638,8 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
       const optimizedDataUrl = await optimizeImageFile(file, 1200, 675, 0.78);
       if (optimizedDataUrl) {
         setCoverImage(optimizedDataUrl);
-        setHasUnsavedChanges(true);
+        hasUnsavedChangesRef.current = true;
+    setHasUnsavedChanges(true);
         showToast('Cover image updated and optimized successfully!', 'success');
       } else {
         showToast('Could not optimize image. Please try another file.', 'error');
@@ -617,7 +673,8 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
       if (optimizedDataUrl) {
         setAuthorAvatar(optimizedDataUrl);
         setShowAuthorPhoto(true);
-        setHasUnsavedChanges(true);
+        hasUnsavedChangesRef.current = true;
+    setHasUnsavedChanges(true);
         showToast('Author photo updated!', 'success');
       } else {
         showToast('Could not optimize photo. Please try another file.', 'error');
@@ -720,9 +777,13 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
           ...postPayload,
           ...(serverBlog || {}),
           id: finalId,
-          content: content, // Always preserve the author's full content in local record
+          content: content, // Always preserve the author's full content in backup
+          updatedAt: (serverBlog && serverBlog.updatedAt) || new Date().toISOString(),
         } as BlogPost;
-        ClientStorage.saveBlog(savedRecord);
+        // Store emergency backup only (do not keep sticky custom override that could shadow edits on other devices)
+        ClientStorage.saveBackupOnly(savedRecord);
+        ClientStorage.removeCustomBlog(finalId);
+        if (savedRecord.slug) ClientStorage.removeCustomBlog(savedRecord.slug);
 
         try {
           localStorage.removeItem(draftStorageKey);
@@ -734,6 +795,7 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
           isEditing ? 'Article updated successfully!' : 'Article created successfully!',
           'success'
         );
+        router.refresh();
         router.push('/admin');
       } else {
         // Fallback: Even if server returned error (e.g. offline/read-only), preserve local draft

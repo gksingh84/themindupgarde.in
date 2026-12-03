@@ -76,6 +76,7 @@ export async function POST(request: Request) {
       coverImage: newBlog.coverImage || '/images/deep-work.svg',
       coverCaption: newBlog.coverCaption?.trim() || undefined,
       publishedAt: newBlog.publishedAt ? formatDateDDMMYYYY(newBlog.publishedAt) : formatDateDDMMYYYY(new Date()),
+      updatedAt: new Date().toISOString(),
       readTime: newBlog.readTime || '5 min read',
       status: newBlog.status || 'published',
       featured: Boolean(newBlog.featured),
@@ -104,6 +105,7 @@ export async function POST(request: Request) {
     try {
       revalidatePath('/');
       revalidatePath('/admin');
+      revalidatePath(`/blog/${created.slug}`);
     } catch {}
 
     // If published, trigger subscriber email notifications (unless skipped during migration)

@@ -214,6 +214,32 @@ export const ClientStorage = {
       return {};
     }
   },
+  saveBackupOnly(blog: BlogPost): void {
+    if (typeof window === 'undefined' || !blog) return;
+    const stamped = { ...blog, updatedAt: blog.updatedAt || new Date().toISOString() };
+    try {
+      if (stamped.id) localStorage.setItem(`tmu_backup_${stamped.id}`, JSON.stringify(stamped));
+      if (stamped.slug) localStorage.setItem(`tmu_backup_${stamped.slug}`, JSON.stringify(stamped));
+      localStorage.setItem('tmu_last_saved_article', JSON.stringify(stamped));
+    } catch {}
+  },
+  removeCustomBlog(idOrSlug: string): void {
+    if (typeof window === 'undefined' || !idOrSlug) return;
+    try {
+      const custom = this.getCustomBlogs();
+      let changed = false;
+      for (const k in custom) {
+        const b = custom[k];
+        if (k === idOrSlug || b?.id === idOrSlug || b?.slug === idOrSlug) {
+          delete custom[k];
+          changed = true;
+        }
+      }
+      if (changed) {
+        localStorage.setItem(CUSTOM_BLOGS_KEY, JSON.stringify(custom));
+      }
+    } catch {}
+  },
   saveBlog(blog: BlogPost): void {
     if (typeof window === 'undefined') return;
     const custom = this.getCustomBlogs();
@@ -222,17 +248,14 @@ export const ClientStorage = {
     if (custom[key] && custom[key].content && (!blog.content || !blog.content.trim())) {
       blog = { ...blog, content: custom[key].content };
     }
-    custom[key] = blog;
+    const stamped = { ...blog, updatedAt: blog.updatedAt || new Date().toISOString() };
+    custom[key] = stamped;
     try {
       localStorage.setItem(CUSTOM_BLOGS_KEY, JSON.stringify(custom));
     } catch {}
 
     // Safeguard backup: persist immutable emergency backups by ID, slug, and last-saved
-    try {
-      if (blog.id) localStorage.setItem(`tmu_backup_${blog.id}`, JSON.stringify(blog));
-      if (blog.slug) localStorage.setItem(`tmu_backup_${blog.slug}`, JSON.stringify(blog));
-      localStorage.setItem('tmu_last_saved_article', JSON.stringify(blog));
-    } catch {}
+    this.saveBackupOnly(stamped);
 
     // Ensure it is removed from deleted list if re-saved
     const deleted = this.getDeletedBlogIds();

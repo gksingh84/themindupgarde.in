@@ -58,11 +58,20 @@ export function BlogPostClientView({
     const targetKey = slug || initialPost?.slug || initialPost?.id || '';
     const decodedKey = decodeURIComponent(targetKey).toLowerCase().trim();
 
-    // 1. Check custom blogs from ClientStorage (only if it has valid content)
+    // 1. Check custom blogs from ClientStorage ONLY if server post is missing OR custom is strictly newer
     const custom = ClientStorage.getCustomBlog(targetKey) || 
       (initialPost ? ClientStorage.getCustomBlog(initialPost.id || initialPost.slug) : undefined);
 
-    if (custom && custom.content && custom.content.trim()) {
+    const serverTs = initialPost?.updatedAt ? Date.parse(initialPost.updatedAt) : 0;
+    const customTs = custom?.updatedAt ? Date.parse(custom.updatedAt) : 0;
+    const shouldPreferCustom = Boolean(
+      custom &&
+      custom.content &&
+      custom.content.trim() &&
+      (!initialPost || !initialPost.content?.trim() || (customTs > 0 && serverTs > 0 && customTs > serverTs + 2000))
+    );
+
+    if (shouldPreferCustom && custom) {
       setPost({
         ...custom,
         views: typeof initialPost?.views === 'number' ? initialPost.views : (custom.views || 0),
@@ -71,6 +80,11 @@ export function BlogPostClientView({
       setNotFound(false);
       setLoading(false);
     } else if (initialPost) {
+      if (custom && initialPost.content?.trim() && (!customTs || serverTs >= customTs)) {
+        // Server has newer or authoritative content: clear stale local override on this device
+        ClientStorage.removeCustomBlog(initialPost.id || initialPost.slug);
+      }
+
       if (initialPost.status === 'draft' && !admin) {
         setNotFound(true);
       } else {
@@ -111,18 +125,32 @@ export function BlogPostClientView({
         });
         setNotFound(false);
 
-        // If content was empty, fetch the authoritative post from the server single-blog endpoint
-        if (!resolvedContent || !resolvedContent.trim()) {
-          const fetchId = initialPost.id || initialPost.slug;
-          fetch(`/api/blogs/${encodeURIComponent(fetchId)}`)
-            .then((res) => res.json())
-            .then((fresh) => {
-              if (fresh && fresh.content && fresh.content.trim()) {
-                setPost((prev) => (prev ? { ...prev, content: fresh.content } : fresh));
-              }
-            })
-            .catch(() => {});
-        }
+        // Always revalidate against DynamoDB in background so edits made on other devices sync immediately
+        const fetchId = initialPost.id || initialPost.slug;
+        const creds = ClientStorage.getDynamoCreds();
+        const headers: Record<string, string> = {};
+        if (creds) headers['x-dynamo-creds'] = JSON.stringify(creds);
+        fetch(`/api/blogs/${encodeURIComponent(fetchId)}?t=${Date.now()}`, { cache: 'no-store', headers })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((fresh) => {
+            if (fresh && fresh.content && fresh.content.trim()) {
+              setPost((prev) => {
+                if (!prev) return fresh;
+                const prevTs = prev.updatedAt ? Date.parse(prev.updatedAt) : 0;
+                const freshTs = fresh.updatedAt ? Date.parse(fresh.updatedAt) : 0;
+                if (freshTs >= prevTs && (fresh.content !== prev.content || fresh.title !== prev.title)) {
+                  return {
+                    ...fresh,
+                    coverImage: fresh.coverImage && fresh.coverImage.startsWith('data:')
+                      ? `/api/blogs/${encodeURIComponent(fresh.id)}/cover`
+                      : fresh.coverImage,
+                  };
+                }
+                return prev;
+              });
+            }
+          })
+          .catch(() => {});
       }
       setLoading(false);
     } else {
