@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { incrementBlogLikesAsync, decrementBlogLikesAsync } from '@/lib/blog-service';
 import { sendAdminNotification } from '@/lib/notification-service';
+import { recordEngagementAnalyticsInDynamoDB } from '@/lib/dynamodb';
 
 export async function POST(
   request: Request,
@@ -13,6 +14,8 @@ export async function POST(
     if (!blog) {
       return NextResponse.json({ error: 'Blog not found' }, { status: 404 });
     }
+
+    await recordEngagementAnalyticsInDynamoDB('likes', 1).catch(() => {});
 
     // Trigger admin email notification immediately before response so Lambda doesn't freeze
     try {
@@ -47,6 +50,8 @@ export async function DELETE(
     if (!blog) {
       return NextResponse.json({ error: 'Blog not found' }, { status: 404 });
     }
+
+    await recordEngagementAnalyticsInDynamoDB('likes', -1).catch(() => {});
 
     return NextResponse.json({ likes: blog.likes });
   } catch (err) {

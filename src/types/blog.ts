@@ -146,3 +146,38 @@ export interface RedirectRule {
   active: boolean;
   createdAt: string;
 }
+
+export interface DailyAnalyticsRecord {
+  id: string; // analytics#YYYY-MM-DD
+  date: string; // YYYY-MM-DD (Asia/Kolkata)
+  views: number;
+  likes: number;
+  comments: number;
+  visitorIds: string[];
+  pages: Record<string, number>;
+  pageTitles: Record<string, string>;
+  countries: Record<string, number>; // e.g. "IN|India": 12
+  devices: Record<string, number>;
+  os: Record<string, number>;
+  browsers: Record<string, number>;
+  referrers: Record<string, number>;
+  hours: Record<string, number>; // "00".."23"
+  categories: Record<string, number>;
+  tags: Record<string, number>;
+}
+
+export interface EmailCampaign {
+  id: string; // campaign#<timestamp>_<rand>
+  blogId?: string;
+  blogSlug: string;
+  blogTitle: string;
+  sentAt: string; // ISO string
+  recipientCount: number;
+  sentCount: number;
+  failedCount?: number;
+  opens: number;
+  clicks: number;
+  openedBy?: string[];
+  clickedBy?: string[];
+  status: 'sent' | 'partial' | 'failed' | 'logged';
+}

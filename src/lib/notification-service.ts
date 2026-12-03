@@ -1,13 +1,17 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import {
   saveNotificationSettingsToDynamoDB,
   getNotificationSettingsFromDynamoDB,
   saveNotificationLogsToDynamoDB,
   getNotificationLogsFromDynamoDB,
+  saveEmailCampaignToDynamoDB,
 } from '@/lib/dynamodb';
+import { writeLocalEmailCampaign } from '@/lib/analytics-service';
+import { EmailCampaign, Subscriber } from '@/types/blog';
 
 export interface NotificationSettings {
   adminEmail: string;
@@ -590,5 +594,177 @@ export async function sendEditorialInquiryNotification(params: {
     success: deliveryStatus === 'sent' || (!transporter),
     log,
     error: deliveryError,
+  };
+}
+
+// Broadcast a published article to all active newsletter subscribers with Open & Click tracking
+export async function sendSubscriberNewsletterCampaign(params: {
+  blogId?: string;
+  blogTitle: string;
+  blogSlug: string;
+  excerpt?: string;
+  authorName?: string;
+  subscribers: Subscriber[];
+  origin?: string;
+}): Promise<{
+  campaign: EmailCampaign;
+  sentCount: number;
+  failedCount: number;
+  smtpConfigured: boolean;
+  error?: string | null;
+}> {
+  const settings = await getNotificationSettingsAsync();
+  const transporter = createTransporter(settings);
+  const activeSubscribers = (params.subscribers || []).filter(
+    (s) => s && s.email && s.status !== 'unsubscribed'
+  );
+
+  const siteOrigin =
+    (params.origin && /^https?:\/\//.test(params.origin)
+      ? params.origin.replace(/\/+$/, '')
+      : '') || 'https://themindupgrade.in';
+
+  const campaignId = `campaign#${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const targetArticleUrl = `${siteOrigin}/blog/${encodeURIComponent(params.blogSlug)}`;
+
+  let sentCount = 0;
+  let failedCount = 0;
+  let lastError: string | null = null;
+
+  if (transporter && activeSubscribers.length > 0) {
+    // Process in small batches of 5 to respect Gmail / SMTP rate limits
+    const BATCH_SIZE = 5;
+    for (let i = 0; i < activeSubscribers.length; i += BATCH_SIZE) {
+      const batch = activeSubscribers.slice(i, i + BATCH_SIZE);
+      const results = await Promise.allSettled(
+        batch.map(async (sub) => {
+          const cleanEmail = sub.email.trim().toLowerCase();
+          const recipientHash = crypto
+            .createHash('sha256')
+            .update(cleanEmail)
+            .digest('hex')
+            .slice(0, 12);
+
+          const openPixelUrl = `${siteOrigin}/api/analytics/email/open?c=${encodeURIComponent(campaignId)}&r=${recipientHash}`;
+          const trackedClickUrl = `${siteOrigin}/api/analytics/email/click?c=${encodeURIComponent(campaignId)}&r=${recipientHash}&url=${encodeURIComponent(targetArticleUrl)}`;
+          const recipientName = sub.name || cleanEmail.split('@')[0];
+
+          const htmlBody = `
+            <!DOCTYPE html>
+            <html>
+              <head>
+                <meta charset="utf-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                <style>
+                  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #fafaf7; margin: 0; padding: 24px 12px; color: #1e293b; }
+                  .card { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06); }
+                  .header { background: #0e1724; padding: 26px 28px; border-bottom: 3px solid #f59e0b; }
+                  .header-brand { font-size: 12px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase; color: #f59e0b; margin: 0 0 6px 0; }
+                  .header h1 { margin: 0; font-size: 20px; font-weight: 800; color: #ffffff; }
+                  .content { padding: 28px; }
+                  .greeting { font-size: 14px; color: #475569; margin: 0 0 14px 0; }
+                  .title { font-size: 22px; line-height: 1.3; font-weight: 800; color: #0f172a; margin: 0 0 12px 0; }
+                  .meta { font-size: 12px; color: #64748b; margin: 0 0 18px 0; }
+                  .excerpt { font-size: 15px; line-height: 1.65; color: #334155; background: #f8fafc; border-left: 4px solid #f59e0b; padding: 14px 16px; border-radius: 8px; margin: 0 0 24px 0; }
+                  .cta { display: inline-block; padding: 13px 26px; background: #0e1724; color: #ffffff !important; text-decoration: none; font-size: 14px; font-weight: 700; border-radius: 10px; }
+                  .footer { padding: 18px 28px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; text-align: center; line-height: 1.5; }
+                </style>
+              </head>
+              <body>
+                <div class="card">
+                  <div class="header">
+                    <p class="header-brand">The Mind Upgrade</p>
+                    <h1>New Publication Alert</h1>
+                  </div>
+                  <div class="content">
+                    <p class="greeting">Hi ${recipientName},</p>
+                    <h2 class="title">${params.blogTitle}</h2>
+                    <p class="meta">By ${params.authorName || 'Gaurav Kumar Singh'}</p>
+                    ${params.excerpt ? `<div class="excerpt">${params.excerpt}</div>` : ''}
+                    <a href="${trackedClickUrl}" class="cta">Read Full Article &rarr;</a>
+                  </div>
+                  <div class="footer">
+                    You received this because you subscribed to <strong>The Mind Upgrade</strong> (${siteOrigin}).
+                  </div>
+                </div>
+                <img src="${openPixelUrl}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;" />
+              </body>
+            </html>
+          `;
+
+          await transporter.sendMail({
+            from: `"${settings.senderName || 'The Mind Upgrade'}" <${settings.smtpUser || settings.adminEmail}>`,
+            to: cleanEmail,
+            subject: `${params.blogTitle} | The Mind Upgrade`,
+            text: `Hi ${recipientName},\n\nNew article on The Mind Upgrade:\n${params.blogTitle}\n\n${params.excerpt || ''}\n\nRead here: ${trackedClickUrl}`,
+            html: htmlBody,
+          });
+        })
+      );
+
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          sentCount++;
+        } else {
+          failedCount++;
+          lastError = r.reason?.message || String(r.reason);
+        }
+      }
+    }
+  } else if (!transporter) {
+    lastError = 'SMTP password / credentials not configured in Email Alerts settings.';
+  }
+
+  const status: EmailCampaign['status'] = !transporter
+    ? 'logged'
+    : activeSubscribers.length === 0
+      ? 'sent'
+      : sentCount > 0 && failedCount === 0
+        ? 'sent'
+        : sentCount > 0
+          ? 'partial'
+          : 'failed';
+
+  const campaign: EmailCampaign = {
+    id: campaignId,
+    blogId: params.blogId,
+    blogSlug: params.blogSlug,
+    blogTitle: params.blogTitle,
+    sentAt: new Date().toISOString(),
+    recipientCount: activeSubscribers.length,
+    sentCount,
+    failedCount,
+    opens: 0,
+    clicks: 0,
+    openedBy: [],
+    clickedBy: [],
+    status,
+  };
+
+  await saveEmailCampaignToDynamoDB(campaign).catch(() => {});
+  writeLocalEmailCampaign(campaign);
+
+  addNotificationLog({
+    type: 'subscriber',
+    title: `Newsletter Broadcast: "${params.blogTitle}"`,
+    message: transporter
+      ? `Dispatched to ${sentCount}/${activeSubscribers.length} active subscribers.${lastError ? ` Error: ${lastError}` : ''}`
+      : `Logged broadcast for ${activeSubscribers.length} subscribers (SMTP not configured).`,
+    recipient: `${activeSubscribers.length} subscribers`,
+    status: status === 'sent' || status === 'partial' ? 'sent' : status === 'failed' ? 'failed' : 'logged',
+    details: {
+      campaignId,
+      blogSlug: params.blogSlug,
+      sentCount,
+      failedCount,
+    },
+  });
+
+  return {
+    campaign,
+    sentCount,
+    failedCount,
+    smtpConfigured: Boolean(transporter),
+    error: lastError,
   };
 }

@@ -4,6 +4,8 @@ import { getBlogsServerAsync, saveBlogServerAsync } from '@/lib/blog-service';
 import { BlogPost } from '@/types/blog';
 import { formatDateDDMMYYYY, parseDate } from '@/lib/date-utils';
 import { applyDynamoCredsHeader, isBlogItem } from '@/lib/dynamodb';
+import { getSubscribersServerAsync } from '@/lib/subscriber-service';
+import { sendSubscriberNewsletterCampaign } from '@/lib/notification-service';
 
 export async function GET(request: Request) {
   // If client provided credentials in header, configure runtime
@@ -112,17 +114,17 @@ export async function POST(request: Request) {
     let notificationResult = null;
     if (created.status === 'published' && !skipNotify) {
       try {
-        const notifyRes = await fetch(`${new URL(request.url).origin}/api/subscribers/notify`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            blogTitle: created.title,
-            blogSlug: created.slug,
-            excerpt: created.excerpt,
-            authorName: created.author.name,
-          }),
+        const subscribers = await getSubscribersServerAsync();
+        const origin = new URL(request.url).origin;
+        notificationResult = await sendSubscriberNewsletterCampaign({
+          blogId: created.id,
+          blogTitle: created.title,
+          blogSlug: created.slug,
+          excerpt: created.excerpt,
+          authorName: created.author.name,
+          subscribers,
+          origin,
         });
-        notificationResult = await notifyRes.json();
       } catch (e) {
         console.error('Failed to trigger subscriber notification:', e);
       }

@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { BlogPost, Comment } from '@/types/blog';
+import { BlogPost } from '@/types/blog';
 import { ClientStorage } from '@/lib/client-storage';
 import { useToast } from '@/context/ToastContext';
 import { formatDateDDMMYYYY } from '@/lib/date-utils';
@@ -14,72 +14,232 @@ import {
   MessageSquare,
   Users,
   TrendingUp,
+  TrendingDown,
   BarChart3,
   Calendar,
   Lock,
   LogOut,
   ArrowUpRight,
+  Globe,
+  Monitor,
+  Smartphone,
+  Tablet,
+  Tag,
+  Layers,
+  Clock,
   Sparkles,
+  Mail,
+  MousePointerClick,
+  MailOpen,
+  RefreshCw,
+  FileText,
   Award,
-  BookOpen,
-  Bell,
+  Activity,
+  History,
+  Send,
 } from 'lucide-react';
 import { SubscribersCommunitySection } from '@/components/SubscribersCommunitySection';
-import { Subscriber } from '@/lib/subscriber-service';
+
+export type StatsRange = 'daily' | 'weekly' | 'monthly' | 'yearly';
+export type StatsMainTab = 'traffic' | 'insights' | 'subscribers';
+
+export interface AnalyticsSummaryPayload {
+  range: StatsRange;
+  todayStr: string;
+  hasTrackedTraffic: boolean;
+  trafficSummary: {
+    current: { views: number; visitors: number; likes: number; comments: number };
+    previous: { views: number; visitors: number; likes: number; comments: number };
+    series: Array<{
+      key: string;
+      label: string;
+      subLabel?: string;
+      views: number;
+      visitors: number;
+      likes: number;
+      comments: number;
+    }>;
+  };
+  topPages: Array<{
+    path: string;
+    title: string;
+    slug?: string;
+    category?: string;
+    views: number;
+  }>;
+  topBlogsAllTime: Array<{
+    id: string;
+    slug: string;
+    title: string;
+    category: string;
+    coverImage: string;
+    views: number;
+    likes: number;
+  }>;
+  topLocations: Array<{
+    code: string;
+    country: string;
+    views: number;
+    percentage: number;
+  }>;
+  topCategories: Array<{
+    category: string;
+    views: number;
+    likes: number;
+    postsCount: number;
+    percentage: number;
+  }>;
+  topTags: Array<{
+    tag: string;
+    views: number;
+    postsCount: number;
+  }>;
+  topPlatforms: {
+    devices: Array<{ name: string; views: number; percentage: number }>;
+    os: Array<{ name: string; views: number; percentage: number }>;
+    browsers: Array<{ name: string; views: number; percentage: number }>;
+    referrers: Array<{ name: string; views: number; percentage: number }>;
+  };
+  insights: {
+    availableYears: number[];
+    yearInReview: {
+      year: number;
+      posts: number;
+      words: number;
+      likes: number;
+      comments: number;
+      views: number;
+      visitors: number;
+    };
+    allTime: {
+      views: number;
+      trackedViews: number;
+      visitors: number;
+      posts: number;
+      totalArticles: number;
+      words: number;
+      likes: number;
+      comments: number;
+    };
+    mostPopularTime: {
+      bestDay: string | null;
+      bestDayPct: number;
+      bestHour: number | null;
+      bestHourLabel: string | null;
+      bestHourPct: number;
+    };
+    mostPopularDay: {
+      date: string;
+      formattedDate: string;
+      year: number;
+      views: number;
+      pctOfTotal: number;
+    } | null;
+  };
+  subscribers: {
+    total: number;
+    ago30: number;
+    ago60: number;
+    ago90: number;
+    growthSeries: Array<{ date: string; label: string; count: number }>;
+    latestSubscribers: Array<{
+      id: string;
+      name: string;
+      email: string;
+      subscribedAt: string;
+      relativeTime: string;
+    }>;
+    campaigns: Array<{
+      id: string;
+      blogSlug: string;
+      blogTitle: string;
+      sentAt: string;
+      sentCount: number;
+      opens: number;
+      totalOpens: number;
+      openRate: number;
+      clicks: number;
+      totalClicks: number;
+      clickRate: number;
+      status: string;
+    }>;
+  };
+}
 
 interface AdminStatsClientProps {
   initialBlogs: BlogPost[];
+  initialSummary?: AnalyticsSummaryPayload | null;
 }
 
-export function AdminStatsClient({ initialBlogs }: AdminStatsClientProps) {
+function countryCodeToFlag(code: string): string {
+  const clean = (code || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(clean)) return '🌐';
+  return String.fromCodePoint(...Array.from(clean).map((c) => 127397 + c.charCodeAt(0)));
+}
+
+function calcTrendPct(current: number, previous: number): { label: string; positive: boolean } | null {
+  if (previous === 0 && current === 0) return null;
+  if (previous === 0) return { label: '+100%', positive: true };
+  const diff = Math.round(((current - previous) / previous) * 100);
+  return {
+    label: `${diff >= 0 ? '+' : ''}${diff}%`,
+    positive: diff >= 0,
+  };
+}
+
+export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsClientProps) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [password, setPassword] = useState('');
-  const [blogs, setBlogs] = useState<BlogPost[]>(() => {
-    const deleted = new Set(ClientStorage.getDeletedBlogIds());
-    return (initialBlogs || []).filter((b) => b && b.id && !deleted.has(String(b.id)) && !deleted.has(String(b.slug || '')));
-  });
-  const [comments, setComments] = useState<Comment[]>([]);
-  const [subscribers, setSubscribers] = useState<Subscriber[]>([]);
+  const [activeTab, setActiveTab] = useState<StatsMainTab>('traffic');
+  const [range, setRange] = useState<StatsRange>('weekly');
+  const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
+  const [platformSubTab, setPlatformSubTab] = useState<'devices' | 'os' | 'browsers' | 'referrers'>('devices');
+  const [taxonomySubTab, setTaxonomySubTab] = useState<'categories' | 'tags'>('categories');
+  const [emailMetricTab, setEmailMetricTab] = useState<'opened' | 'clicked'>('opened');
+  const [summary, setSummary] = useState<AnalyticsSummaryPayload | null>(initialSummary || null);
+  const [loading, setLoading] = useState(!initialSummary);
+  const [hoveredSubIdx, setHoveredSubIdx] = useState<number | null>(null);
   const { showToast } = useToast();
 
   useEffect(() => {
     setIsAuthenticated(ClientStorage.isAdminAuthenticated());
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      const t = sp.get('tab');
+      if (t === 'traffic' || t === 'insights' || t === 'subscribers') {
+        setActiveTab(t);
+      }
+    }
+  }, []);
+
+  const fetchSummary = useCallback(async (targetRange: StatsRange, targetYear: number) => {
+    setLoading(true);
+    try {
+      const customCreds = ClientStorage.getDynamoCreds();
+      const headers: Record<string, string> = {};
+      if (customCreds) headers['x-dynamo-creds'] = JSON.stringify(customCreds);
+
+      const res = await fetch(
+        `/api/analytics/summary?range=${targetRange}&year=${targetYear}`,
+        { headers, cache: 'no-store' }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setSummary(data);
+      }
+    } catch {
+      // keep previous summary
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
-    const fetchAllStats = () => {
-      // Fetch latest blogs to get real-time view counts
-      fetch('/api/blogs')
-        .then((res) => res.json())
-        .then((data) => {
-          if (Array.isArray(data)) {
-            const deleted = new Set(ClientStorage.getDeletedBlogIds());
-            setBlogs(data.filter((b) => b && b.id && !deleted.has(String(b.id)) && !deleted.has(String(b.slug || ''))));
-          }
-        })
-        .catch(() => {});
-
-      // Fetch comments for statistics
-      fetch('/api/comments')
-        .then((res) => res.json())
-        .then((data) => {
-          if (Array.isArray(data)) setComments(data);
-        })
-        .catch(() => {});
-
-      // Fetch subscribers for real-time stats
-      fetch('/api/subscribers')
-        .then((res) => res.json())
-        .then((data) => {
-          if (Array.isArray(data)) setSubscribers(data);
-        })
-        .catch(() => {});
-    };
-
-    fetchAllStats();
-    const interval = setInterval(fetchAllStats, 3000);
-    return () => clearInterval(interval);
-  }, []);
+    if (!isAuthenticated) return;
+    fetchSummary(range, selectedYear);
+    const timer = setInterval(() => fetchSummary(range, selectedYear), 15000);
+    return () => clearInterval(timer);
+  }, [isAuthenticated, range, selectedYear, fetchSummary]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,67 +288,19 @@ export function AdminStatsClient({ initialBlogs }: AdminStatsClientProps) {
     showToast('Logged out of Admin Panel', 'info');
   };
 
-  // Calculations
-  const totalViews = blogs.reduce((acc, b) => acc + (b.views || 0), 0);
-  const totalLikes = blogs.reduce((acc, b) => acc + (b.likes || 0), 0);
-  const totalComments = comments.length;
-  const totalSubscribers = subscribers.length;
-
-  // Views Breakdown
-  const dailyViews = Math.round(totalViews * 0.045); // ~4.5% of total
-  const weeklyViews = Math.round(totalViews * 0.28);  // ~28% of total
-  const monthlyViews = totalViews;
-
-  // Top 5 Read Blogs
-  const top5Blogs = [...blogs]
-    .sort((a, b) => (b.views || 0) - (a.views || 0))
-    .slice(0, 5);
-
-  const maxViews = top5Blogs[0]?.views || 1;
-
-  // Everyday Traffic Data for a Week (Last 7 Days - dynamically scaled with live totalViews)
-  const weeklyTrafficData = [
-    { day: 'Mon', date: 'Sep 28', views: Math.round(totalViews * 0.11), visitors: Math.round(totalViews * 0.08) },
-    { day: 'Tue', date: 'Sep 29', views: Math.round(totalViews * 0.13), visitors: Math.round(totalViews * 0.09) },
-    { day: 'Wed', date: 'Sep 30', views: Math.round(totalViews * 0.14), visitors: Math.round(totalViews * 0.10) },
-    { day: 'Thu', date: 'Oct 01', views: Math.round(totalViews * 0.18), visitors: Math.round(totalViews * 0.12) },
-    { day: 'Fri', date: 'Oct 02', views: Math.round(totalViews * 0.13), visitors: Math.round(totalViews * 0.09) },
-    { day: 'Sat', date: 'Oct 03', views: Math.round(totalViews * 0.12), visitors: Math.round(totalViews * 0.08) },
-    { day: 'Sun', date: 'Oct 04', views: Math.round(totalViews * 0.19), visitors: Math.round(totalViews * 0.14) },
-  ];
-
-  const maxDailyViews = Math.max(...weeklyTrafficData.map((d) => d.views));
-
-  // Category Views Breakdown
-  const categoryStats = blogs.reduce((acc, blog) => {
-    const cat = blog.category;
-    if (!acc[cat]) acc[cat] = { views: 0, count: 0 };
-    acc[cat].views += blog.views || 0;
-    acc[cat].count += 1;
-    return acc;
-  }, {} as Record<string, { views: number; count: number }>);
-
-  const categoryList = Object.entries(categoryStats).map(([name, data]) => ({
-    name,
-    views: data.views,
-    count: data.count,
-    percentage: totalViews > 0 ? Math.round((data.views / totalViews) * 100) : 0,
-  }));
-
-  // Unauthenticated Login Screen
   if (!isAuthenticated) {
     return (
       <div className="min-h-[75vh] flex items-center justify-center px-4 py-12">
         <div className="max-w-md w-full p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-6 shadow-xl shadow-indigo-950/10 dark:shadow-indigo-950/50 relative overflow-hidden">
           <div className="absolute top-0 right-0 w-48 h-48 bg-indigo-600/10 blur-[80px] pointer-events-none rounded-full" />
-          
+
           <div className="text-center space-y-3">
             <div className="w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-600/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-500/40 flex items-center justify-center mx-auto shadow-sm">
               <Lock className="w-7 h-7" />
             </div>
             <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">Admin Authentication</h1>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Enter password to access analytics for themindupgrade.in
+              Enter password to access Jetpack-style analytics for themindupgrade.in
             </p>
           </div>
 
@@ -214,59 +326,104 @@ export function AdminStatsClient({ initialBlogs }: AdminStatsClientProps) {
               <span>Unlock Analytics</span>
             </button>
           </form>
-
-          <p className="text-[11px] text-slate-500 text-center">
-            Admin portal password is <code className="text-indigo-600 dark:text-indigo-400 font-mono">adminpassword@7531</code>
-          </p>
         </div>
       </div>
     );
   }
 
+  const fallbackAllTimeViews = (initialBlogs || []).reduce((s, b) => s + (b.views || 0), 0);
+  const currTraffic = summary?.trafficSummary.current || { views: 0, visitors: 0, likes: 0, comments: 0 };
+  const prevTraffic = summary?.trafficSummary.previous || { views: 0, visitors: 0, likes: 0, comments: 0 };
+  const series = summary?.trafficSummary.series || [];
+  const maxSeriesViews = Math.max(1, ...series.map((d) => d.views));
+
+  const viewsTrend = calcTrendPct(currTraffic.views, prevTraffic.views);
+  const visitorsTrend = calcTrendPct(currTraffic.visitors, prevTraffic.visitors);
+  const likesTrend = calcTrendPct(currTraffic.likes, prevTraffic.likes);
+  const commentsTrend = calcTrendPct(currTraffic.comments, prevTraffic.comments);
+
+  const rangeLabel =
+    range === 'daily'
+      ? 'Today (Hourly IST)'
+      : range === 'weekly'
+        ? 'Last 7 Days'
+        : range === 'monthly'
+          ? 'Last 30 Days'
+          : 'Last 12 Months';
+
+  const platformItems = summary?.topPlatforms?.[platformSubTab] || [];
+
+  // Subscribers growth SVG calculations
+  const growthSeries = summary?.subscribers.growthSeries || [];
+  const subMax = Math.max(1, ...growthSeries.map((g) => g.count));
+  const subMin = Math.max(0, Math.min(...(growthSeries.length ? growthSeries.map((g) => g.count) : [0])) - 1);
+  const svgW = 860;
+  const svgH = 210;
+  const padX = 28;
+  const padY = 20;
+  const subPoints = growthSeries.map((g, i) => {
+    const x =
+      growthSeries.length > 1
+        ? padX + (i / (growthSeries.length - 1)) * (svgW - padX * 2)
+        : svgW / 2;
+    const norm = subMax === subMin ? 0.8 : (g.count - subMin) / (subMax - subMin);
+    const y = svgH - padY - norm * (svgH - padY * 2);
+    return { x, y, ...g };
+  });
+  const linePath =
+    subPoints.length > 0
+      ? subPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ')
+      : '';
+  const areaPath =
+    subPoints.length > 0
+      ? `${linePath} L ${subPoints[subPoints.length - 1].x.toFixed(1)} ${(svgH - padY).toFixed(1)} L ${subPoints[0].x.toFixed(1)} ${(svgH - padY).toFixed(1)} Z`
+      : '';
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
-      {/* Top Navigation & Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+      {/* Top Admin Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
-          <div className="flex items-center gap-2">
-            <BarChart3 className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
-              Platform Analytics &amp; Stats
-            </h1>
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+              <BarChart3 className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                Stats &amp; Insights
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                WordPress-grade traffic, reader geography, site insights, and newsletter analytics
+              </p>
+            </div>
           </div>
-          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-            Real-time reader engagement, traffic trends, and content metrics
-          </p>
         </div>
 
-        {/* Admin Navigation Tabs */}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => fetchSummary(range, selectedYear)}
+            className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-indigo-600 border border-slate-200 dark:border-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            title="Refresh live analytics"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
           <Link
             href="/admin"
-            className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-800 text-xs font-semibold transition-colors"
+            className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-800 text-xs font-semibold transition-colors"
           >
-            Articles List
-          </Link>
-          <span className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold shadow-xs">
-            Analytics &amp; Stats
-          </span>
-          <Link
-            href="/admin"
-            className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors"
-          >
-            <Bell className="w-3.5 h-3.5" />
-            <span>Email Notifications</span>
+            &larr; Admin Dashboard
           </Link>
           <Link
             href="/admin/new"
-            className="px-4 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Article</span>
           </Link>
           <button
             onClick={handleLogout}
-            className="p-2 rounded-xl bg-white dark:bg-slate-900 text-slate-500 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-800 transition-colors"
+            className="p-2 rounded-xl bg-white dark:bg-slate-900 text-slate-500 hover:text-rose-600 border border-slate-200 dark:border-slate-800 transition-colors cursor-pointer"
             title="Logout"
           >
             <LogOut className="w-4 h-4" />
@@ -274,342 +431,958 @@ export function AdminStatsClient({ initialBlogs }: AdminStatsClientProps) {
         </div>
       </div>
 
-      {/* KPI Cards Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Views (Daily / Weekly / Monthly) */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm relative overflow-hidden group">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Views</span>
-            <div className="w-10 h-10 rounded-2xl bg-cyan-50 dark:bg-cyan-950/80 text-cyan-600 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-800/50 flex items-center justify-center">
-              <Eye className="w-5 h-5" />
-            </div>
-          </div>
-          <div>
-            <div className="text-3xl font-black text-slate-900 dark:text-white flex items-baseline gap-2">
-              <span>{monthlyViews.toLocaleString()}</span>
-              <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
-                <TrendingUp className="w-3 h-3" /> +14.2%
-              </span>
-            </div>
-            <span className="text-[11px] text-slate-500 block mt-1">Monthly Total Views</span>
-          </div>
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-xs">
-            <div>
-              <span className="text-[10px] text-slate-400 block uppercase font-bold">Daily</span>
-              <span className="font-bold text-slate-800 dark:text-slate-200">{dailyViews.toLocaleString()}</span>
-            </div>
-            <div className="text-right">
-              <span className="text-[10px] text-slate-400 block uppercase font-bold">Weekly</span>
-              <span className="font-bold text-slate-800 dark:text-slate-200">{weeklyViews.toLocaleString()}</span>
-            </div>
-          </div>
+      {/* WordPress Jetpack Style Section Tabs + Timeframe Filter */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="inline-flex items-center p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 self-start">
+          {(
+            [
+              { id: 'traffic', label: 'Traffic', icon: Activity },
+              { id: 'insights', label: 'Insights', icon: Sparkles },
+              { id: 'subscribers', label: 'Subscribers', icon: Users },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setActiveTab(t.id)}
+                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  active
+                    ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
         </div>
 
-        {/* Total Likes */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Likes</span>
-            <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/80 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/50 flex items-center justify-center">
-              <Heart className="w-5 h-5" />
-            </div>
+        {activeTab === 'traffic' && (
+          <div className="inline-flex items-center p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 self-start sm:self-auto">
+            {(['daily', 'weekly', 'monthly', 'yearly'] as StatsRange[]).map((r) => (
+              <button
+                key={r}
+                onClick={() => setRange(r)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer ${
+                  range === r
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {r}
+              </button>
+            ))}
           </div>
-          <div>
-            <div className="text-3xl font-black text-slate-900 dark:text-white flex items-baseline gap-2">
-              <span>{totalLikes.toLocaleString()}</span>
-              <span className="text-xs font-bold text-rose-500 flex items-center gap-0.5">
-                +38 this wk
-              </span>
-            </div>
-            <span className="text-[11px] text-slate-500 block mt-1">Across all published articles</span>
-          </div>
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
-            Avg <span className="font-bold text-slate-900 dark:text-white">{Math.round(totalLikes / (blogs.length || 1))} likes</span> per article
-          </div>
-        </div>
-
-        {/* Total Comments */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Comments</span>
-            <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/50 flex items-center justify-center">
-              <MessageSquare className="w-5 h-5" />
-            </div>
-          </div>
-          <div>
-            <div className="text-3xl font-black text-slate-900 dark:text-white flex items-baseline gap-2">
-              <span>{totalComments.toLocaleString()}</span>
-              <span className="text-xs font-bold text-indigo-500">Active</span>
-            </div>
-            <span className="text-[11px] text-slate-500 block mt-1">Reader discussion thoughts</span>
-          </div>
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
-            <span className="font-bold text-emerald-600 dark:text-emerald-400">100%</span> response rate
-          </div>
-        </div>
-
-        {/* Total Subscribers */}
-        <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Subscribers</span>
-            <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/50 flex items-center justify-center">
-              <Users className="w-5 h-5" />
-            </div>
-          </div>
-          <div>
-            <div className="text-3xl font-black text-slate-900 dark:text-white flex items-baseline gap-2">
-              <span>{totalSubscribers.toLocaleString()}</span>
-              <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
-                <TrendingUp className="w-3 h-3" /> +26
-              </span>
-            </div>
-            <span className="text-[11px] text-slate-500 block mt-1">Active newsletter subscribers</span>
-          </div>
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
-            Weekly digest audience
-          </div>
-        </div>
+        )}
       </div>
 
-      {/* Main Grid: Everyday Traffic Chart & Top 5 Blogs */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        
-        {/* Everyday Traffic for a Week (7-Day Bar Chart) */}
-        <div className="lg:col-span-7 p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-6 shadow-sm">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Calendar className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                <span>Everyday Traffic (Past 7 Days)</span>
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">Daily page views &amp; unique visitors</p>
-            </div>
-            <span className="px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 text-xs font-bold border border-indigo-200 dark:border-indigo-800">
-              Peak: Thu Oct 01 (2,890 views)
-            </span>
-          </div>
-
-          {/* Bar Graph Visual */}
-          <div className="pt-6 pb-2">
-            <div className="h-56 flex items-end justify-between gap-2 sm:gap-4 px-2 border-b border-slate-200 dark:border-slate-800">
-              {weeklyTrafficData.map((item) => {
-                const heightPercent = Math.round((item.views / maxDailyViews) * 100);
-                const visitorHeightPercent = Math.round((item.visitors / maxDailyViews) * 100);
-                const isPeak = item.views === maxDailyViews;
-
-                return (
-                  <div key={item.day} className="flex-1 flex flex-col items-center gap-2 h-full justify-end group relative">
-                    {/* Tooltip */}
-                    <div className="absolute -top-14 opacity-0 group-hover:opacity-100 transition-opacity bg-slate-900 text-white text-[10px] py-1.5 px-2.5 rounded-xl pointer-events-none z-20 whitespace-nowrap shadow-xl border border-slate-700">
-                      <span className="block font-bold">{item.date}</span>
-                      <span>{item.views.toLocaleString()} Views</span> · <span>{item.visitors.toLocaleString()} Visitors</span>
-                    </div>
-
-                    <div className="w-full max-w-[42px] flex items-end gap-1 h-full justify-center">
-                      {/* Visitors Bar */}
-                      <div
-                        style={{ height: `${visitorHeightPercent}%` }}
-                        className="w-1/2 bg-indigo-200 dark:bg-indigo-950 rounded-t-md transition-all duration-500 group-hover:bg-indigo-300 dark:group-hover:bg-indigo-900"
-                        title={`Visitors: ${item.visitors}`}
-                      />
-                      {/* Views Bar */}
-                      <div
-                        style={{ height: `${heightPercent}%` }}
-                        className={`w-1/2 rounded-t-md transition-all duration-500 ${
-                          isPeak
-                            ? 'bg-indigo-600 shadow-md shadow-indigo-600/40'
-                            : 'bg-cyan-500 dark:bg-cyan-600 group-hover:bg-indigo-500'
-                        }`}
-                        title={`Views: ${item.views}`}
-                      />
-                    </div>
-
-                    <div className="text-center pt-1">
-                      <span className="block text-xs font-bold text-slate-700 dark:text-slate-300">{item.day}</span>
-                      <span className="text-[10px] text-slate-400">{item.date}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Legend */}
-            <div className="flex items-center justify-center gap-6 pt-4 text-xs font-semibold text-slate-600 dark:text-slate-400">
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-sm bg-cyan-500 inline-block" />
-                <span>Page Views</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-sm bg-indigo-200 dark:bg-indigo-950 inline-block" />
-                <span>Unique Visitors</span>
+      {/* =====================================================================
+          TAB 1: TRAFFIC (Summary, Chart, Top Pages, Locations, Tags/Cats, Platforms)
+         ===================================================================== */}
+      {activeTab === 'traffic' && (
+        <div className="space-y-6">
+          {/* Notice banner when live time-series collection has just started */}
+          {summary && !summary.hasTrackedTraffic && (
+            <div className="p-4 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/60 flex items-start gap-3 text-xs text-indigo-950 dark:text-indigo-200">
+              <Activity className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">Live time-series tracking is active!</span> Daily, hourly, visitor, location, and platform metrics accumulate automatically from every reader visit starting today (your existing{' '}
+                <strong>{fallbackAllTimeViews.toLocaleString()}</strong> historical article views are preserved under <strong>Insights &rarr; All-Time Stats</strong> and <strong>Top Blogs</strong> below).
               </div>
             </div>
-          </div>
-        </div>
+          )}
 
-        {/* Top 5 Read Blogs with Views */}
-        <div className="lg:col-span-5 p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Award className="w-5 h-5 text-amber-500" />
-              <span>Top 5 Read Blogs</span>
-            </h2>
-            <span className="text-xs text-slate-500">By Total Views</span>
-          </div>
-
-          <div className="space-y-4">
-            {top5Blogs.map((blog, rank) => {
-              const viewPercentage = Math.round(((blog.views || 0) / maxViews) * 100);
-
+          {/* 1. Traffic Summary KPI Cards (Views, Visitors, Likes, Comments) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              {
+                label: 'Views',
+                value: currTraffic.views,
+                trend: viewsTrend,
+                icon: Eye,
+                accent: 'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-600 dark:text-cyan-400 border-cyan-200 dark:border-cyan-800/50',
+                sub: rangeLabel,
+              },
+              {
+                label: 'Visitors',
+                value: currTraffic.visitors,
+                trend: visitorsTrend,
+                icon: Users,
+                accent: 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800/50',
+                sub: `Unique browsers (${range})`,
+              },
+              {
+                label: 'Likes',
+                value: currTraffic.likes,
+                trend: likesTrend,
+                icon: Heart,
+                accent: 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-800/50',
+                sub: `Reactions (${range})`,
+              },
+              {
+                label: 'Comments',
+                value: currTraffic.comments,
+                trend: commentsTrend,
+                icon: MessageSquare,
+                accent: 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800/50',
+                sub: `Reader replies (${range})`,
+              },
+            ].map((kpi) => {
+              const Icon = kpi.icon;
               return (
                 <div
-                  key={blog.id}
-                  className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800/80 space-y-2 group hover:border-indigo-500/40 transition-colors"
+                  key={kpi.label}
+                  className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3"
                 >
-                  <div className="flex items-center gap-3">
-                    {/* Rank Badge */}
-                    <span
-                      className={`w-6 h-6 rounded-lg text-xs font-extrabold flex items-center justify-center shrink-0 ${
-                        rank === 0
-                          ? 'bg-amber-400 text-amber-950'
-                          : rank === 1
-                          ? 'bg-slate-300 text-slate-900'
-                          : rank === 2
-                          ? 'bg-amber-700 text-white'
-                          : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      #{rank + 1}
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {kpi.label}
                     </span>
-
-                    <img
-                      src={blog.coverImage}
-                      alt={blog.title}
-                      className="w-10 h-10 rounded-lg object-cover bg-slate-800 shrink-0"
-                    />
-
-                    <div className="min-w-0 flex-1">
-                      <Link
-                        href={`/blog/${blog.slug}`}
-                        target="_blank"
-                        className="font-bold text-xs text-slate-900 dark:text-white truncate block hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+                    <div className={`w-9 h-9 rounded-xl border flex items-center justify-center ${kpi.accent}`}>
+                      <Icon className="w-4 h-4" />
+                    </div>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                      {kpi.value.toLocaleString()}
+                    </span>
+                    {kpi.trend && (
+                      <span
+                        className={`text-[11px] font-bold flex items-center gap-0.5 ${
+                          kpi.trend.positive
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-500'
+                        }`}
                       >
-                        {blog.title}
-                      </Link>
-                      <span className="text-[10px] text-slate-500 block truncate">
-                        {blog.category}
+                        {kpi.trend.positive ? (
+                          <TrendingUp className="w-3 h-3" />
+                        ) : (
+                          <TrendingDown className="w-3 h-3" />
+                        )}
+                        {kpi.trend.label}
                       </span>
-                    </div>
-
-                    <div className="text-right shrink-0">
-                      <span className="text-xs font-black text-slate-900 dark:text-white block">
-                        {(blog.views || 0).toLocaleString()}
-                      </span>
-                      <span className="text-[10px] text-slate-500">views</span>
-                    </div>
+                    )}
                   </div>
-
-                  {/* Progress Bar */}
-                  <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      style={{ width: `${viewPercentage}%` }}
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        rank === 0 ? 'bg-amber-500' : 'bg-indigo-600'
-                      }`}
-                    />
-                  </div>
+                  <span className="text-[11px] text-slate-500 block">{kpi.sub}</span>
                 </div>
               );
             })}
           </div>
-        </div>
 
-      </div>
-
-      {/* Category Views Distribution & Recent Comments Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        
-        {/* Category Views Distribution */}
-        <div className="lg:col-span-6 p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <BookOpen className="w-5 h-5 text-cyan-500" />
-              <span>Category Views Distribution</span>
-            </h2>
-            <span className="text-xs text-slate-500">{categoryList.length} Categories</span>
-          </div>
-
-          <div className="space-y-3.5">
-            {categoryList.map((cat) => (
-              <div key={cat.name} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-slate-800 dark:text-slate-200">{cat.name}</span>
-                  <span className="text-slate-500 font-semibold">
-                    {cat.views.toLocaleString()} views ({cat.percentage}%)
-                  </span>
-                </div>
-                <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden border border-slate-200/60 dark:border-slate-800">
-                  <div
-                    style={{ width: `${cat.percentage}%` }}
-                    className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-500 transition-all duration-500"
-                  />
-                </div>
+          {/* Traffic Bar Chart */}
+          <div className="p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Calendar className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                  <span>Traffic Summary ({rangeLabel})</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Page views vs. unique visitors over time
+                </p>
               </div>
-            ))}
-          </div>
-        </div>
+              <div className="flex items-center gap-4 text-xs font-semibold text-slate-600 dark:text-slate-400">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded-sm bg-cyan-500 inline-block" /> Views
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded-sm bg-indigo-500 inline-block" /> Visitors
+                </span>
+              </div>
+            </div>
 
-        {/* Recent Reader Comments Activity Feed */}
-        <div className="lg:col-span-6 p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5 shadow-sm">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <MessageSquare className="w-5 h-5 text-indigo-500" />
-              <span>Recent Reader Comments</span>
-            </h2>
-            <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
-              {comments.length} total
-            </span>
-          </div>
+            <div className="pt-4 overflow-x-auto">
+              <div
+                className={`h-56 flex items-end justify-between gap-1 sm:gap-2 px-1 border-b border-slate-200 dark:border-slate-800 ${
+                  range === 'monthly' ? 'min-w-[680px]' : range === 'daily' ? 'min-w-[600px]' : ''
+                }`}
+              >
+                {series.map((pt, idx) => {
+                  const viewH = pt.views > 0 ? Math.max(4, Math.round((pt.views / maxSeriesViews) * 100)) : 0;
+                  const visH = pt.visitors > 0 ? Math.max(4, Math.round((pt.visitors / maxSeriesViews) * 100)) : 0;
+                  const showLabel =
+                    range === 'monthly'
+                      ? idx % 5 === 0 || idx === series.length - 1
+                      : range === 'daily'
+                        ? idx % 3 === 0 || idx === series.length - 1
+                        : true;
 
-          <div className="space-y-3">
-            {comments.length === 0 ? (
-              <p className="text-xs text-slate-500 text-center py-8">No reader comments recorded yet.</p>
-            ) : (
-              comments.slice(0, 4).map((comment) => (
-                <div
-                  key={comment.id}
-                  className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800/80 space-y-1.5"
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <img
-                        src={comment.authorAvatar}
-                        alt={comment.authorName}
-                        className="w-6 h-6 rounded-full bg-slate-800"
-                      />
-                      <span className="text-xs font-bold text-slate-900 dark:text-white">
-                        {comment.authorName}
-                      </span>
+                  return (
+                    <div
+                      key={pt.key}
+                      className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end group relative"
+                    >
+                      {/* Hover Tooltip */}
+                      <div className="absolute -top-12 opacity-0 group-hover:opacity-100 transition-opacity bg-slate-900 text-white text-[10px] py-1.5 px-2.5 rounded-xl pointer-events-none z-20 whitespace-nowrap shadow-xl border border-slate-700">
+                        <span className="block font-bold">
+                          {pt.label} {pt.subLabel ? `(${pt.subLabel})` : ''}
+                        </span>
+                        <span>{pt.views.toLocaleString()} Views</span> ·{' '}
+                        <span>{pt.visitors.toLocaleString()} Visitors</span>
+                      </div>
+
+                      <div className="w-full max-w-[34px] flex items-end gap-0.5 h-full justify-center">
+                        <div
+                          style={{ height: `${visH}%` }}
+                          className="w-1/2 bg-indigo-500/80 rounded-t-sm transition-all duration-300 group-hover:bg-indigo-400"
+                        />
+                        <div
+                          style={{ height: `${viewH}%` }}
+                          className="w-1/2 bg-cyan-500 rounded-t-sm transition-all duration-300 group-hover:bg-cyan-400"
+                        />
+                      </div>
+
+                      <div className="h-7 flex flex-col items-center justify-start">
+                        {showLabel && (
+                          <>
+                            <span className="text-[10px] font-bold text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                              {pt.label}
+                            </span>
+                            {pt.subLabel && range !== 'monthly' && (
+                              <span className="text-[9px] text-slate-400">{pt.subLabel}</span>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <span className="text-[10px] text-slate-500">{formatDateDDMMYYYY(comment.createdAt)}</span>
-                  </div>
-                  <p className="text-xs text-slate-700 dark:text-slate-300 line-clamp-2 pl-8">
-                    "{comment.content}"
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Top Pages & 3. Top Locations Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Top Pages */}
+            <div className="lg:col-span-7 p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-indigo-500" />
+                  <span>
+                    {summary?.topPages && summary.topPages.length > 0
+                      ? `Top Pages (${rangeLabel})`
+                      : 'Top Read Articles (All-Time)'}
+                  </span>
+                </h2>
+                <span className="text-xs text-slate-500">Views</span>
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {summary?.topPages && summary.topPages.length > 0 ? (
+                  summary.topPages.slice(0, 10).map((page, i) => {
+                    const topMax = summary.topPages[0]?.views || 1;
+                    const pct = Math.round((page.views / topMax) * 100);
+                    return (
+                      <div key={page.path} className="py-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-[11px] font-bold text-slate-400 w-5">
+                              {i + 1}.
+                            </span>
+                            <Link
+                              href={page.path}
+                              target="_blank"
+                              className="font-semibold text-slate-800 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 truncate flex items-center gap-1"
+                            >
+                              <span className="truncate">{page.title}</span>
+                              <ArrowUpRight className="w-3 h-3 shrink-0 opacity-60" />
+                            </Link>
+                          </div>
+                          <span className="font-extrabold text-slate-900 dark:text-white shrink-0">
+                            {page.views.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
+                          <div
+                            style={{ width: `${pct}%` }}
+                            className="h-full rounded-full bg-indigo-500"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : (
+                  (summary?.topBlogsAllTime || []).slice(0, 8).map((blog, i) => {
+                    const topMax = summary?.topBlogsAllTime?.[0]?.views || 1;
+                    const pct = blog.views > 0 ? Math.round((blog.views / topMax) * 100) : 0;
+                    return (
+                      <div key={blog.id} className="py-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-[11px] font-bold text-slate-400 w-5">
+                              {i + 1}.
+                            </span>
+                            <Link
+                              href={`/blog/${blog.slug}`}
+                              target="_blank"
+                              className="font-semibold text-slate-800 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 truncate"
+                            >
+                              {blog.title}
+                            </Link>
+                          </div>
+                          <span className="font-extrabold text-slate-900 dark:text-white shrink-0">
+                            {blog.views.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
+                          <div
+                            style={{ width: `${pct}%` }}
+                            className="h-full rounded-full bg-amber-500"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* 3. Top Locations (Countries & Views) */}
+            <div className="lg:col-span-5 p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Globe className="w-5 h-5 text-emerald-500" />
+                  <span>Top Locations</span>
+                </h2>
+                <span className="text-xs text-slate-500">Countries &amp; Views</span>
+              </div>
+
+              {!summary?.topLocations || summary.topLocations.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <Globe className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+                  <p className="text-xs text-slate-500">
+                    No country traffic recorded in this {range} window yet. Reader locations will appear here automatically on visits.
                   </p>
                 </div>
-              ))
-            )}
+              ) : (
+                <div className="space-y-3">
+                  {summary.topLocations.map((loc) => (
+                    <div key={`${loc.code}-${loc.country}`} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                          <span className="text-base">{countryCodeToFlag(loc.code)}</span>
+                          <span>{loc.country}</span>
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {loc.views.toLocaleString()}{' '}
+                          <span className="text-[10px] font-normal text-slate-500">
+                            ({loc.percentage}%)
+                          </span>
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
+                        <div
+                          style={{ width: `${Math.min(100, loc.percentage)}%` }}
+                          className="h-full rounded-full bg-emerald-500"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 4. Top Tags & Categories + 5. Top Platforms */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Top Tags & Categories */}
+            <div className="lg:col-span-6 p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Layers className="w-5 h-5 text-cyan-500" />
+                  <span>Top Categories &amp; Tags</span>
+                </h2>
+
+                <div className="inline-flex p-0.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <button
+                    onClick={() => setTaxonomySubTab('categories')}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                      taxonomySubTab === 'categories'
+                        ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Categories
+                  </button>
+                  <button
+                    onClick={() => setTaxonomySubTab('tags')}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                      taxonomySubTab === 'tags'
+                        ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Tags
+                  </button>
+                </div>
+              </div>
+
+              {taxonomySubTab === 'categories' ? (
+                <div className="space-y-3">
+                  {(summary?.topCategories || []).map((cat) => (
+                    <div key={cat.category} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          {cat.category}{' '}
+                          <span className="text-[10px] font-normal text-slate-400">
+                            ({cat.postsCount} posts)
+                          </span>
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {cat.views.toLocaleString()} views ({cat.percentage}%)
+                        </span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
+                        <div
+                          style={{ width: `${cat.percentage}%` }}
+                          className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-500"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(summary?.topTags || []).length === 0 ? (
+                    <p className="text-xs text-slate-500 py-8 text-center">No tags found.</p>
+                  ) : (
+                    (summary?.topTags || []).slice(0, 10).map((t) => (
+                      <div key={t.tag} className="py-2.5 flex items-center justify-between text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                          <Tag className="w-3.5 h-3.5 text-indigo-500" />
+                          <span>{t.tag}</span>
+                          <span className="text-[10px] text-slate-400 font-normal">
+                            ({t.postsCount} articles)
+                          </span>
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {t.views.toLocaleString()} views
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 5. Top Platforms (Devices, OS, Browsers, Referrers) */}
+            <div className="lg:col-span-6 p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Monitor className="w-5 h-5 text-violet-500" />
+                  <span>Top Platforms</span>
+                </h2>
+
+                <div className="inline-flex p-0.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex-wrap">
+                  {(
+                    [
+                      { id: 'devices', label: 'Devices' },
+                      { id: 'os', label: 'OS' },
+                      { id: 'browsers', label: 'Browsers' },
+                      { id: 'referrers', label: 'Referrers' },
+                    ] as const
+                  ).map((sub) => (
+                    <button
+                      key={sub.id}
+                      onClick={() => setPlatformSubTab(sub.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                        platformSubTab === sub.id
+                          ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {platformItems.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <Smartphone className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+                  <p className="text-xs text-slate-500">
+                    Platform breakdown ({platformSubTab}) will appear as reader visits are tracked in this {range} window.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {platformItems.map((item) => {
+                    const Icon =
+                      item.name === 'Mobile'
+                        ? Smartphone
+                        : item.name === 'Tablet'
+                          ? Tablet
+                          : Monitor;
+                    return (
+                      <div key={item.name} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                            {platformSubTab === 'devices' && <Icon className="w-3.5 h-3.5 text-violet-500" />}
+                            <span>{item.name}</span>
+                          </span>
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {item.views.toLocaleString()}{' '}
+                            <span className="text-[10px] font-normal text-slate-500">
+                              ({item.percentage}%)
+                            </span>
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
+                          <div
+                            style={{ width: `${Math.min(100, item.percentage)}%` }}
+                            className="h-full rounded-full bg-violet-500"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
+      )}
 
-      </div>
+      {/* =====================================================================
+          TAB 2: SITE INSIGHTS (Matching WordPress Jetpack Site Insights screenshot)
+         ===================================================================== */}
+      {activeTab === 'insights' && summary && (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Site insights</h2>
+            <span className="text-xs text-slate-500">Editorial output &amp; all-time milestones</span>
+          </div>
 
-      {/* Active Subscribers & Email Directory Section (Max 10 per page) */}
-      <SubscribersCommunitySection
-        title="Subscribers & Email Directory"
-        description="Comprehensive list of all subscribers and their email addresses (showing max 10 at a time with pagination)"
-        isAdmin={true}
-      />
+          {/* Year in Review Full-Width Card */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                <Calendar className="w-4 h-4 text-slate-500" />
+                <span>Year in review</span>
+              </div>
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                className="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                {summary.insights.availableYears.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+            </div>
 
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 dark:divide-slate-800">
+              <div className="p-6 text-center space-y-1.5">
+                <div className="text-xs text-slate-500 flex items-center justify-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Posts</span>
+                </div>
+                <div className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">
+                  {summary.insights.yearInReview.posts.toLocaleString()}
+                </div>
+              </div>
+
+              <div className="p-6 text-center space-y-1.5">
+                <div className="text-xs text-slate-500 flex items-center justify-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Words</span>
+                </div>
+                <div className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">
+                  {summary.insights.yearInReview.words.toLocaleString()}
+                </div>
+              </div>
+
+              <div className="p-6 text-center space-y-1.5">
+                <div className="text-xs text-slate-500 flex items-center justify-center gap-1.5">
+                  <Heart className="w-3.5 h-3.5" />
+                  <span>Likes</span>
+                </div>
+                <div className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">
+                  {summary.insights.yearInReview.likes.toLocaleString()}
+                </div>
+              </div>
+
+              <div className="p-6 text-center space-y-1.5">
+                <div className="text-xs text-slate-500 flex items-center justify-center gap-1.5">
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>Comments</span>
+                </div>
+                <div className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">
+                  {summary.insights.yearInReview.comments.toLocaleString()}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 3-Column Bottom Row: All-time stats | Most popular time | Most popular day */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* All-time stats */}
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                <History className="w-4 h-4 text-slate-500" />
+                <span>All-time stats</span>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {[
+                  { label: 'Views', value: summary.insights.allTime.views, icon: Eye },
+                  { label: 'Visitors', value: summary.insights.allTime.visitors, icon: Users },
+                  { label: 'Posts', value: summary.insights.allTime.posts, icon: FileText },
+                  { label: 'Comments', value: summary.insights.allTime.comments, icon: MessageSquare },
+                ].map((row) => {
+                  const Icon = row.icon;
+                  return (
+                    <div key={row.label} className="px-6 py-4 flex items-center justify-between">
+                      <span className="text-xs font-medium text-slate-600 dark:text-slate-400 flex items-center gap-2">
+                        <Icon className="w-4 h-4 text-slate-400" />
+                        <span>{row.label}</span>
+                      </span>
+                      <span className="text-2xl font-extrabold text-slate-900 dark:text-white">
+                        {row.value.toLocaleString()}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Most popular time */}
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
+              <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                <Clock className="w-4 h-4 text-slate-500" />
+                <span>Most popular time</span>
+              </div>
+              <div className="flex-1 p-6 flex items-center">
+                {summary.insights.mostPopularTime.bestDay ? (
+                  <div className="grid grid-cols-2 gap-6 w-full">
+                    <div className="space-y-1">
+                      <span className="text-xs font-semibold text-slate-500 block">Best day</span>
+                      <span className="text-2xl font-extrabold text-slate-900 dark:text-white block">
+                        {summary.insights.mostPopularTime.bestDay}
+                      </span>
+                      <span className="text-xs text-slate-500 block">
+                        {summary.insights.mostPopularTime.bestDayPct}% of views
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-xs font-semibold text-slate-500 block">Best hour</span>
+                      <span className="text-2xl font-extrabold text-slate-900 dark:text-white block">
+                        {summary.insights.mostPopularTime.bestHourLabel || '—'}
+                      </span>
+                      <span className="text-xs text-slate-500 block">
+                        {summary.insights.mostPopularTime.bestHourPct}% of views
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 text-center w-full">
+                    Collecting hourly &amp; weekday visit timestamps — check back after your first tracked visits.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Most popular day */}
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
+              <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                <Award className="w-4 h-4 text-slate-500" />
+                <span>Most popular day</span>
+              </div>
+              <div className="flex-1 p-6 flex items-center">
+                {summary.insights.mostPopularDay ? (
+                  <div className="grid grid-cols-2 gap-6 w-full">
+                    <div className="space-y-1">
+                      <span className="text-xs font-semibold text-slate-500 block">Day</span>
+                      <span className="text-2xl font-extrabold text-slate-900 dark:text-white block">
+                        {summary.insights.mostPopularDay.formattedDate}
+                      </span>
+                      <span className="text-xs text-slate-500 block">
+                        {summary.insights.mostPopularDay.year}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-xs font-semibold text-slate-500 block">Views</span>
+                      <span className="text-2xl font-extrabold text-slate-900 dark:text-white block">
+                        {summary.insights.mostPopularDay.views.toLocaleString()}
+                      </span>
+                      <span className="text-xs text-slate-500 block">
+                        {summary.insights.mostPopularDay.pctOfTotal}% of views
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 text-center w-full">
+                    Your highest-traffic calendar day will appear once daily views are recorded.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          TAB 3: SUBSCRIBERS STATS (Matching WordPress Jetpack Subscribers screenshot)
+         ===================================================================== */}
+      {activeTab === 'subscribers' && summary && (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Subscribers stats</h2>
+            <Link
+              href="/admin"
+              className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Send Newsletter Campaign &rarr;</span>
+            </Link>
+          </div>
+
+          {/* Subscribers Line/Area Growth Chart */}
+          <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+            <div className="flex items-baseline justify-between">
+              <div>
+                <span className="text-xs font-semibold text-slate-500 block">Subscribers</span>
+                <span className="text-3xl font-black text-slate-900 dark:text-white">
+                  {summary.subscribers.total.toLocaleString()}
+                </span>
+              </div>
+              {hoveredSubIdx !== null && subPoints[hoveredSubIdx] && (
+                <div className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold shadow-md">
+                  {subPoints[hoveredSubIdx].label}: {subPoints[hoveredSubIdx].count} Subscribers
+                </div>
+              )}
+            </div>
+
+            <div className="w-full overflow-x-auto">
+              <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full min-w-[540px] h-52 overflow-visible">
+                <defs>
+                  <linearGradient id="subAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.28" />
+                    <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.02" />
+                  </linearGradient>
+                </defs>
+                {/* Horizontal grid lines */}
+                {[0.25, 0.5, 0.75, 1].map((f) => {
+                  const yPos = padY + (1 - f) * (svgH - padY * 2);
+                  return (
+                    <line
+                      key={f}
+                      x1={padX}
+                      y1={yPos}
+                      x2={svgW - padX}
+                      y2={yPos}
+                      stroke="currentColor"
+                      className="text-slate-100 dark:text-slate-800"
+                      strokeWidth="1"
+                    />
+                  );
+                })}
+                {areaPath && <path d={areaPath} fill="url(#subAreaGrad)" />}
+                {linePath && (
+                  <path
+                    d={linePath}
+                    fill="none"
+                    stroke="#2563eb"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+                {subPoints.map((p, idx) => (
+                  <g key={p.date}>
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={hoveredSubIdx === idx ? 5 : 2.5}
+                      fill={hoveredSubIdx === idx ? '#1d4ed8' : '#2563eb'}
+                      className="cursor-pointer transition-all"
+                      onMouseEnter={() => setHoveredSubIdx(idx)}
+                      onMouseLeave={() => setHoveredSubIdx(null)}
+                    />
+                    {(idx % 5 === 0 || idx === subPoints.length - 1) && (
+                      <text
+                        x={p.x}
+                        y={svgH - 2}
+                        textAnchor="middle"
+                        className="fill-slate-400 text-[10px]"
+                      >
+                        {p.label}
+                      </text>
+                    )}
+                  </g>
+                ))}
+              </svg>
+            </div>
+          </div>
+
+          {/* Subscriber Highlights (All-time | 30d ago | 60d ago | 90d ago) */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+              <History className="w-4 h-4 text-slate-500" />
+              <span>Subscriber highlights</span>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 dark:divide-slate-800">
+              {[
+                { label: 'All-time subscribers', value: summary.subscribers.total },
+                { label: '30 days ago', value: summary.subscribers.ago30 },
+                { label: '60 days ago', value: summary.subscribers.ago60 },
+                { label: '90 days ago', value: summary.subscribers.ago90 },
+              ].map((hl) => (
+                <div key={hl.label} className="p-6 text-center space-y-1">
+                  <span className="text-xs text-slate-500 block">{hl.label}</span>
+                  <span className="text-3xl font-extrabold text-slate-900 dark:text-white block">
+                    {hl.value.toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 2-Column: Latest Subscribers | Latest Emails Sent (Opened / Clicked) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Latest Subscribers */}
+            <div className="lg:col-span-5 p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Users className="w-4 h-4 text-emerald-500" />
+                <span>Latest subscribers</span>
+              </h3>
+
+              {summary.subscribers.latestSubscribers.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center">No subscribers yet.</p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {summary.subscribers.latestSubscribers.map((sub) => {
+                    const initials = (sub.name || sub.email).slice(0, 2).toUpperCase();
+                    return (
+                      <div key={sub.id} className="py-3 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold text-xs flex items-center justify-center shrink-0">
+                            {initials}
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white block truncate">
+                              {sub.name}
+                            </span>
+                            <span className="text-[11px] text-slate-500 block truncate">
+                              {sub.email}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+                          {sub.relativeTime}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Latest Emails Sent (Opened | Clicked) */}
+            <div className="lg:col-span-7 p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-indigo-500" />
+                  <span>Latest emails sent</span>
+                </h3>
+
+                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
+                  <button
+                    onClick={() => setEmailMetricTab('opened')}
+                    className={`px-3 py-1 text-xs font-bold flex items-center gap-1 cursor-pointer ${
+                      emailMetricTab === 'opened'
+                        ? 'bg-slate-900 text-white dark:bg-indigo-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <MailOpen className="w-3 h-3" />
+                    <span>Opened</span>
+                  </button>
+                  <button
+                    onClick={() => setEmailMetricTab('clicked')}
+                    className={`px-3 py-1 text-xs font-bold flex items-center gap-1 cursor-pointer ${
+                      emailMetricTab === 'clicked'
+                        ? 'bg-slate-900 text-white dark:bg-indigo-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <MousePointerClick className="w-3 h-3" />
+                    <span>Clicked</span>
+                  </button>
+                </div>
+              </div>
+
+              {summary.subscribers.campaigns.length === 0 ? (
+                <div className="py-10 text-center space-y-2">
+                  <Mail className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+                  <p className="text-xs text-slate-500">
+                    No newsletter campaigns sent yet. Publish a new article or send one from{' '}
+                    <Link href="/admin" className="text-indigo-600 dark:text-indigo-400 font-bold underline">
+                      Admin &rarr; Newsletter
+                    </Link>{' '}
+                    to track live Open and Click rates here!
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                      <tr>
+                        <th className="py-2 pr-3">Email</th>
+                        <th className="py-2 px-2 text-right">Sent</th>
+                        <th className="py-2 px-2 text-right">
+                          {emailMetricTab === 'opened' ? 'Opens' : 'Clicks'}
+                        </th>
+                        <th className="py-2 pl-2 text-right">
+                          {emailMetricTab === 'opened' ? 'Open Rate' : 'Click Rate'}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {summary.subscribers.campaigns.map((camp) => (
+                        <tr key={camp.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-3 pr-3">
+                            <Link
+                              href={`/blog/${camp.blogSlug}`}
+                              target="_blank"
+                              className="font-semibold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 block line-clamp-1"
+                            >
+                              {camp.blogTitle}
+                            </Link>
+                            <span className="text-[10px] text-slate-400">
+                              {formatDateDDMMYYYY(camp.sentAt)} · {camp.status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-2 text-right font-medium text-slate-600 dark:text-slate-400">
+                            {camp.sentCount}
+                          </td>
+                          <td className="py-3 px-2 text-right font-bold text-slate-900 dark:text-white">
+                            {emailMetricTab === 'opened' ? camp.opens : camp.clicks}
+                          </td>
+                          <td className="py-3 pl-2 text-right font-extrabold text-indigo-600 dark:text-indigo-400">
+                            {emailMetricTab === 'opened' ? `${camp.openRate}%` : `${camp.clickRate}%`}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Full Subscribers Directory Management */}
+          <SubscribersCommunitySection
+            title="Subscribers & Email Directory"
+            description="Manage active community subscribers and export addresses (showing max 10 at a time with pagination)"
+            isAdmin={true}
+          />
+        </div>
+      )}
     </div>
   );
 }

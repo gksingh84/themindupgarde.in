@@ -8,7 +8,7 @@ import {
   DeleteCommand,
   BatchWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { BlogPost, Subscriber } from '@/types/blog';
+import { BlogPost, Subscriber, Comment, DailyAnalyticsRecord, EmailCampaign } from '@/types/blog';
 import { getCategoryFallbackImage } from '@/lib/image-utils';
 import fs from 'fs';
 import path from 'path';
@@ -204,11 +204,13 @@ export function getDynamoDBClient(): DynamoDBDocumentClient {
 export function isBlogItem(b: any): boolean {
   if (!b || !b.id) return false;
   const idStr = String(b.id);
-  // System items, subscribers, comments, settings, logs, markers
+  // System items, subscribers, comments, analytics, campaigns, settings, logs, markers
   if (
     idStr.startsWith('__') ||
     idStr.startsWith('subscriber#') ||
     idStr.startsWith('comment#') ||
+    idStr.startsWith('analytics#') ||
+    idStr.startsWith('campaign#') ||
     idStr.startsWith('setting#')
   ) {
     return false;
@@ -218,6 +220,8 @@ export function isBlogItem(b: any): boolean {
     [
       'subscriber',
       'comment',
+      'analytics_day',
+      'email_campaign',
       'notification_settings',
       'notification_logs',
       'stats_reset_marker',
@@ -274,7 +278,11 @@ export async function getAllBlogsFromDynamoDB(): Promise<BlogPost[] | null> {
         if (
           !idStr.startsWith('__') &&
           !idStr.startsWith('subscriber#') &&
-          typeStr !== 'subscriber' &&
+          !idStr.startsWith('comment#') &&
+          !idStr.startsWith('analytics#') &&
+          !idStr.startsWith('campaign#') &&
+          !idStr.startsWith('setting#') &&
+          !['subscriber', 'comment', 'analytics_day', 'email_campaign', 'notification_settings', 'notification_logs', 'stats_reset_marker', 'deleted_blogs_marker'].includes(typeStr) &&
           !email &&
           !content &&
           !slug &&
@@ -1093,6 +1101,580 @@ export async function resetAllStatsInDynamoDB(force = false): Promise<boolean> {
     return true;
   } catch (error) {
     console.error('DynamoDB resetAllStats Error:', error);
+    return false;
+  }
+}
+
+// =====================================================================
+// COMMENTS PERSISTENCE (DynamoDB)
+// =====================================================================
+
+export async function getAllCommentsFromDynamoDB(): Promise<Comment[] | null> {
+  if (!isDynamoDBConfigured()) return null;
+  try {
+    const client = getDynamoDBClient();
+    const allItems: any[] = [];
+    let lastEvaluatedKey: Record<string, any> | undefined = undefined;
+
+    do {
+      const command: ScanCommand = new ScanCommand({
+        TableName: getDynamoTableName(),
+        FilterExpression: '#type = :c OR begins_with(#id, :prefix)',
+        ExpressionAttributeNames: {
+          '#type': 'type',
+          '#id': 'id',
+        },
+        ExpressionAttributeValues: {
+          ':c': 'comment',
+          ':prefix': 'comment#',
+        },
+        ExclusiveStartKey: lastEvaluatedKey,
+      });
+      const res = await client.send(command);
+      if (res.Items) {
+        allItems.push(...res.Items);
+      }
+      lastEvaluatedKey = res.LastEvaluatedKey;
+    } while (lastEvaluatedKey);
+
+    return (allItems as any[])
+      .filter((item) => item && item.content && item.postSlug)
+      .map((item) => ({
+        id: String(item.commentId || String(item.id).replace(/^comment#/, '')),
+        postSlug: String(item.postSlug),
+        parentId: item.parentId ? String(item.parentId) : null,
+        authorName: String(item.authorName || 'Anonymous Thinker'),
+        authorEmail: item.authorEmail ? String(item.authorEmail) : '',
+        authorAvatar: String(
+          item.authorAvatar ||
+            `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(item.authorName || 'User')}`
+        ),
+        content: String(item.content),
+        createdAt: String(item.createdAt || new Date().toISOString().split('T')[0]),
+        likes: Number(item.likes || 0),
+        status: (item.status || 'approved') as Comment['status'],
+        isAuthorReply: Boolean(item.isAuthorReply),
+      }))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  } catch (error) {
+    console.warn('DynamoDB getAllComments Notice:', error);
+    return null;
+  }
+}
+
+export async function saveCommentToDynamoDB(comment: Comment): Promise<boolean> {
+  if (!isDynamoDBConfigured() || !comment || !comment.id) return false;
+  try {
+    const client = getDynamoDBClient();
+    const rawId = String(comment.id).replace(/^comment#/, '');
+    const dynamoId = `comment#${rawId}`;
+    await client.send(
+      new PutCommand({
+        TableName: getDynamoTableName(),
+        Item: {
+          ...comment,
+          id: dynamoId,
+          commentId: rawId,
+          type: 'comment',
+          updatedAt: new Date().toISOString(),
+        },
+      })
+    );
+    return true;
+  } catch (error) {
+    console.error(`DynamoDB saveComment Error for ${comment.id}:`, error);
+    return false;
+  }
+}
+
+export async function updateCommentInDynamoDB(
+  id: string,
+  updates: Partial<Comment>
+): Promise<Comment | null> {
+  if (!isDynamoDBConfigured() || !id) return null;
+  try {
+    const rawId = String(id).replace(/^comment#/, '');
+    const dynamoId = `comment#${rawId}`;
+    const client = getDynamoDBClient();
+    const existing = await client.send(
+      new GetCommand({
+        TableName: getDynamoTableName(),
+        Key: { id: dynamoId },
+      })
+    );
+    if (!existing.Item) return null;
+
+    const merged: any = {
+      ...existing.Item,
+      ...updates,
+      id: dynamoId,
+      commentId: rawId,
+      type: 'comment',
+      updatedAt: new Date().toISOString(),
+    };
+    await client.send(
+      new PutCommand({
+        TableName: getDynamoTableName(),
+        Item: merged,
+      })
+    );
+    return {
+      ...merged,
+      id: rawId,
+    } as Comment;
+  } catch (error) {
+    console.error(`DynamoDB updateComment Error for ${id}:`, error);
+    return null;
+  }
+}
+
+export async function deleteCommentFromDynamoDB(id: string): Promise<boolean> {
+  if (!isDynamoDBConfigured() || !id) return false;
+  try {
+    const rawId = String(id).replace(/^comment#/, '');
+    const client = getDynamoDBClient();
+    await client.send(
+      new DeleteCommand({
+        TableName: getDynamoTableName(),
+        Key: { id: `comment#${rawId}` },
+      })
+    );
+    return true;
+  } catch (error) {
+    console.error(`DynamoDB deleteComment Error for ${id}:`, error);
+    return false;
+  }
+}
+
+// =====================================================================
+// DAILY TIME-SERIES ANALYTICS (DynamoDB)
+// =====================================================================
+
+export function getIstDateParts(date: Date = new Date()): {
+  dateStr: string;
+  hourStr: string;
+  weekday: string;
+} {
+  try {
+    const dateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+    const hourStr = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      hour12: false,
+    })
+      .format(date)
+      .slice(0, 2)
+      .replace('24', '00');
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata',
+      weekday: 'long',
+    }).format(date);
+    return { dateStr, hourStr, weekday };
+  } catch {
+    const iso = date.toISOString();
+    return {
+      dateStr: iso.slice(0, 10),
+      hourStr: iso.slice(11, 13),
+      weekday: 'Monday',
+    };
+  }
+}
+
+async function ensureDailyAnalyticsSkeleton(dateStr: string): Promise<void> {
+  const client = getDynamoDBClient();
+  const id = `analytics#${dateStr}`;
+  try {
+    await client.send(
+      new PutCommand({
+        TableName: getDynamoTableName(),
+        Item: {
+          id,
+          type: 'analytics_day',
+          date: dateStr,
+          views: 0,
+          likes: 0,
+          comments: 0,
+          pages: {},
+          pageTitles: {},
+          countries: {},
+          devices: {},
+          os: {},
+          browsers: {},
+          referrers: {},
+          hours: {},
+          categories: {},
+          tags: {},
+          updatedAt: new Date().toISOString(),
+        },
+        ConditionExpression: 'attribute_not_exists(id)',
+      })
+    );
+  } catch (err: any) {
+    if (err?.name !== 'ConditionalCheckFailedException') {
+      // Non-fatal: continue
+    }
+  }
+}
+
+export async function recordPageViewAnalyticsInDynamoDB(event: {
+  path: string;
+  title?: string;
+  visitorId?: string;
+  countryKey?: string; // e.g. "IN|India"
+  device?: string;
+  os?: string;
+  browser?: string;
+  referrer?: string;
+  category?: string;
+  tags?: string[];
+}): Promise<boolean> {
+  if (!isDynamoDBConfigured()) return false;
+
+  try {
+    const { dateStr, hourStr } = getIstDateParts();
+    await ensureDailyAnalyticsSkeleton(dateStr);
+
+    const client = getDynamoDBClient();
+    const id = `analytics#${dateStr}`;
+
+    const exprNames: Record<string, string> = {
+      '#views': 'views',
+      '#updatedAt': 'updatedAt',
+    };
+    const exprValues: Record<string, any> = {
+      ':zero': 0,
+      ':one': 1,
+      ':now': new Date().toISOString(),
+    };
+    const setClauses: string[] = [
+      '#views = if_not_exists(#views, :zero) + :one',
+      '#updatedAt = :now',
+    ];
+
+    let idx = 0;
+    const addMapIncrement = (mapAttr: string, keyValue?: string) => {
+      const cleanKey = String(keyValue || '').trim().slice(0, 180);
+      if (!cleanKey) return;
+      const mAlias = `#m${idx}`;
+      const kAlias = `#k${idx}`;
+      exprNames[mAlias] = mapAttr;
+      exprNames[kAlias] = cleanKey;
+      setClauses.push(`${mAlias}.${kAlias} = if_not_exists(${mAlias}.${kAlias}, :zero) + :one`);
+      idx++;
+    };
+
+    const cleanPath = String(event.path || '/').split('?')[0].slice(0, 180) || '/';
+    addMapIncrement('pages', cleanPath);
+
+    if (event.title) {
+      const mAlias = `#m${idx}`;
+      const kAlias = `#k${idx}`;
+      const vAlias = `:t${idx}`;
+      exprNames[mAlias] = 'pageTitles';
+      exprNames[kAlias] = cleanPath;
+      exprValues[vAlias] = String(event.title).trim().slice(0, 180);
+      setClauses.push(`${mAlias}.${kAlias} = ${vAlias}`);
+      idx++;
+    }
+
+    addMapIncrement('countries', event.countryKey || 'Unknown|Unknown');
+    addMapIncrement('devices', event.device || 'Desktop');
+    addMapIncrement('os', event.os || 'Other');
+    addMapIncrement('browsers', event.browser || 'Other');
+    addMapIncrement('referrers', event.referrer || 'Direct');
+    addMapIncrement('hours', hourStr);
+
+    if (event.category) {
+      addMapIncrement('categories', event.category);
+    }
+
+    if (Array.isArray(event.tags)) {
+      const uniqueTags = Array.from(new Set(event.tags.map((t) => String(t).trim()).filter(Boolean))).slice(0, 10);
+      for (const tag of uniqueTags) {
+        addMapIncrement('tags', tag);
+      }
+    }
+
+    let updateExpression = `SET ${setClauses.join(', ')}`;
+    if (event.visitorId && event.visitorId.trim()) {
+      exprNames['#visitorIds'] = 'visitorIds';
+      exprValues[':vset'] = new Set([String(event.visitorId).trim().slice(0, 64)]);
+      updateExpression += ' ADD #visitorIds :vset';
+    }
+
+    await client.send(
+      new UpdateCommand({
+        TableName: getDynamoTableName(),
+        Key: { id },
+        UpdateExpression: updateExpression,
+        ExpressionAttributeNames: exprNames,
+        ExpressionAttributeValues: exprValues,
+      })
+    );
+
+    return true;
+  } catch (error) {
+    console.warn('DynamoDB recordPageViewAnalytics notice:', error);
+    return false;
+  }
+}
+
+export async function recordEngagementAnalyticsInDynamoDB(
+  metric: 'likes' | 'comments',
+  delta: number = 1
+): Promise<boolean> {
+  if (!isDynamoDBConfigured() || !delta) return false;
+  try {
+    const { dateStr } = getIstDateParts();
+    await ensureDailyAnalyticsSkeleton(dateStr);
+    const client = getDynamoDBClient();
+    const id = `analytics#${dateStr}`;
+
+    if (delta > 0) {
+      await client.send(
+        new UpdateCommand({
+          TableName: getDynamoTableName(),
+          Key: { id },
+          UpdateExpression: 'SET #m = if_not_exists(#m, :zero) + :delta, #updatedAt = :now',
+          ExpressionAttributeNames: {
+            '#m': metric,
+            '#updatedAt': 'updatedAt',
+          },
+          ExpressionAttributeValues: {
+            ':zero': 0,
+            ':delta': delta,
+            ':now': new Date().toISOString(),
+          },
+        })
+      );
+    } else {
+      const current = await client.send(
+        new GetCommand({ TableName: getDynamoTableName(), Key: { id } })
+      );
+      const currVal = Number(current.Item?.[metric] || 0);
+      const nextVal = Math.max(0, currVal + delta);
+      await client.send(
+        new UpdateCommand({
+          TableName: getDynamoTableName(),
+          Key: { id },
+          UpdateExpression: 'SET #m = :val, #updatedAt = :now',
+          ExpressionAttributeNames: {
+            '#m': metric,
+            '#updatedAt': 'updatedAt',
+          },
+          ExpressionAttributeValues: {
+            ':val': nextVal,
+            ':now': new Date().toISOString(),
+          },
+        })
+      );
+    }
+    return true;
+  } catch (error) {
+    console.warn(`DynamoDB recordEngagementAnalytics (${metric}) notice:`, error);
+    return false;
+  }
+}
+
+export async function getAllAnalyticsDaysFromDynamoDB(): Promise<DailyAnalyticsRecord[] | null> {
+  if (!isDynamoDBConfigured()) return null;
+  try {
+    const client = getDynamoDBClient();
+    const allItems: any[] = [];
+    let lastEvaluatedKey: Record<string, any> | undefined = undefined;
+
+    do {
+      const command: ScanCommand = new ScanCommand({
+        TableName: getDynamoTableName(),
+        FilterExpression: '#type = :t OR begins_with(#id, :prefix)',
+        ExpressionAttributeNames: {
+          '#type': 'type',
+          '#id': 'id',
+        },
+        ExpressionAttributeValues: {
+          ':t': 'analytics_day',
+          ':prefix': 'analytics#',
+        },
+        ExclusiveStartKey: lastEvaluatedKey,
+      });
+      const res = await client.send(command);
+      if (res.Items) {
+        allItems.push(...res.Items);
+      }
+      lastEvaluatedKey = res.LastEvaluatedKey;
+    } while (lastEvaluatedKey);
+
+    return allItems.map((item) => {
+      const rawVisitors = item.visitorIds;
+      const visitorIds: string[] = Array.isArray(rawVisitors)
+        ? rawVisitors.map(String)
+        : rawVisitors instanceof Set
+          ? Array.from(rawVisitors).map(String)
+          : [];
+
+      return {
+        id: String(item.id),
+        date: String(item.date || String(item.id).replace(/^analytics#/, '')),
+        views: Number(item.views || 0),
+        likes: Number(item.likes || 0),
+        comments: Number(item.comments || 0),
+        visitorIds,
+        pages: (item.pages && typeof item.pages === 'object' ? item.pages : {}) as Record<string, number>,
+        pageTitles: (item.pageTitles && typeof item.pageTitles === 'object' ? item.pageTitles : {}) as Record<string, string>,
+        countries: (item.countries && typeof item.countries === 'object' ? item.countries : {}) as Record<string, number>,
+        devices: (item.devices && typeof item.devices === 'object' ? item.devices : {}) as Record<string, number>,
+        os: (item.os && typeof item.os === 'object' ? item.os : {}) as Record<string, number>,
+        browsers: (item.browsers && typeof item.browsers === 'object' ? item.browsers : {}) as Record<string, number>,
+        referrers: (item.referrers && typeof item.referrers === 'object' ? item.referrers : {}) as Record<string, number>,
+        hours: (item.hours && typeof item.hours === 'object' ? item.hours : {}) as Record<string, number>,
+        categories: (item.categories && typeof item.categories === 'object' ? item.categories : {}) as Record<string, number>,
+        tags: (item.tags && typeof item.tags === 'object' ? item.tags : {}) as Record<string, number>,
+      };
+    });
+  } catch (error) {
+    console.warn('DynamoDB getAllAnalyticsDays notice:', error);
+    return null;
+  }
+}
+
+// =====================================================================
+// EMAIL CAMPAIGNS & OPEN/CLICK TRACKING (DynamoDB)
+// =====================================================================
+
+export async function saveEmailCampaignToDynamoDB(campaign: EmailCampaign): Promise<boolean> {
+  if (!isDynamoDBConfigured() || !campaign || !campaign.id) return false;
+  try {
+    const client = getDynamoDBClient();
+    const id = campaign.id.startsWith('campaign#') ? campaign.id : `campaign#${campaign.id}`;
+    const item: any = {
+      ...campaign,
+      id,
+      type: 'email_campaign',
+      updatedAt: new Date().toISOString(),
+    };
+    await client.send(
+      new PutCommand({
+        TableName: getDynamoTableName(),
+        Item: item,
+      })
+    );
+    return true;
+  } catch (error) {
+    console.warn(`DynamoDB saveEmailCampaign notice for ${campaign.id}:`, error);
+    return false;
+  }
+}
+
+export async function getAllEmailCampaignsFromDynamoDB(): Promise<EmailCampaign[] | null> {
+  if (!isDynamoDBConfigured()) return null;
+  try {
+    const client = getDynamoDBClient();
+    const allItems: any[] = [];
+    let lastEvaluatedKey: Record<string, any> | undefined = undefined;
+
+    do {
+      const command: ScanCommand = new ScanCommand({
+        TableName: getDynamoTableName(),
+        FilterExpression: '#type = :t OR begins_with(#id, :prefix)',
+        ExpressionAttributeNames: {
+          '#type': 'type',
+          '#id': 'id',
+        },
+        ExpressionAttributeValues: {
+          ':t': 'email_campaign',
+          ':prefix': 'campaign#',
+        },
+        ExclusiveStartKey: lastEvaluatedKey,
+      });
+      const res = await client.send(command);
+      if (res.Items) {
+        allItems.push(...res.Items);
+      }
+      lastEvaluatedKey = res.LastEvaluatedKey;
+    } while (lastEvaluatedKey);
+
+    return allItems
+      .map((item) => {
+        const openedArr = Array.isArray(item.openedBy)
+          ? item.openedBy.map(String)
+          : item.openedBy instanceof Set
+            ? Array.from(item.openedBy).map(String)
+            : [];
+        const clickedArr = Array.isArray(item.clickedBy)
+          ? item.clickedBy.map(String)
+          : item.clickedBy instanceof Set
+            ? Array.from(item.clickedBy).map(String)
+            : [];
+        return {
+          id: String(item.id),
+          blogId: item.blogId ? String(item.blogId) : undefined,
+          blogSlug: String(item.blogSlug || ''),
+          blogTitle: String(item.blogTitle || 'Untitled Newsletter'),
+          sentAt: String(item.sentAt || new Date().toISOString()),
+          recipientCount: Number(item.recipientCount || 0),
+          sentCount: Number(item.sentCount || 0),
+          failedCount: Number(item.failedCount || 0),
+          opens: Math.max(Number(item.opens || 0), openedArr.length),
+          clicks: Math.max(Number(item.clicks || 0), clickedArr.length),
+          openedBy: openedArr,
+          clickedBy: clickedArr,
+          status: (item.status || 'sent') as EmailCampaign['status'],
+        };
+      })
+      .sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
+  } catch (error) {
+    console.warn('DynamoDB getAllEmailCampaigns notice:', error);
+    return null;
+  }
+}
+
+export async function recordEmailCampaignEventInDynamoDB(
+  campaignId: string,
+  eventType: 'open' | 'click',
+  recipientHash?: string
+): Promise<boolean> {
+  if (!isDynamoDBConfigured() || !campaignId) return false;
+  try {
+    const client = getDynamoDBClient();
+    const id = campaignId.startsWith('campaign#') ? campaignId : `campaign#${campaignId}`;
+    const countField = eventType === 'open' ? 'opens' : 'clicks';
+    const setField = eventType === 'open' ? 'openedBy' : 'clickedBy';
+
+    const exprNames: Record<string, string> = {
+      '#cnt': countField,
+      '#updatedAt': 'updatedAt',
+    };
+    const exprValues: Record<string, any> = {
+      ':zero': 0,
+      ':one': 1,
+      ':now': new Date().toISOString(),
+    };
+    let updateExpression = 'SET #cnt = if_not_exists(#cnt, :zero) + :one, #updatedAt = :now';
+
+    if (recipientHash && recipientHash.trim()) {
+      exprNames['#set'] = setField;
+      exprValues[':rset'] = new Set([String(recipientHash).trim().slice(0, 64)]);
+      updateExpression += ' ADD #set :rset';
+    }
+
+    await client.send(
+      new UpdateCommand({
+        TableName: getDynamoTableName(),
+        Key: { id },
+        UpdateExpression: updateExpression,
+        ExpressionAttributeNames: exprNames,
+        ExpressionAttributeValues: exprValues,
+        ConditionExpression: 'attribute_exists(id)',
+      })
+    );
+    return true;
+  } catch (error) {
+    console.warn(`DynamoDB recordEmailCampaignEvent (${eventType}) notice:`, error);
     return false;
   }
 }

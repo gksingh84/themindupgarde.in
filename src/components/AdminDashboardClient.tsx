@@ -43,7 +43,8 @@ import {
   Cloud,
   Star,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Send
 } from 'lucide-react';
 import { ChangePasswordModal } from '@/components/ChangePasswordModal';
 import { DynamoDBSetupModal } from '@/components/DynamoDBSetupModal';
@@ -85,6 +86,8 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
   const [subscribers, setSubscribers] = useState<Subscriber[]>([]);
   const [subscriberSearch, setSubscriberSearch] = useState('');
   const [loadingSubs, setLoadingSubs] = useState(false);
+  const [broadcastBlogId, setBroadcastBlogId] = useState<string>('');
+  const [isBroadcasting, setIsBroadcasting] = useState(false);
 
   // Settings state
   const [settings, setSettings] = useState<WebsiteSettings | null>(null);
@@ -511,6 +514,52 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
     showToast('Subscribers CSV exported!', 'success');
   };
 
+  // Broadcast selected published article to all active subscribers
+  const handleBroadcastNewsletter = async () => {
+    const publishedList = blogs.filter((b) => b.status === 'published');
+    const target = publishedList.find((b) => b.id === broadcastBlogId) || publishedList[0];
+    if (!target) {
+      showToast('No published article available to send.', 'error');
+      return;
+    }
+    if (
+      !confirm(
+        `Send newsletter email for "${target.title}" to ${subscribers.filter((s) => s.status !== 'unsubscribed').length} active subscribers?`
+      )
+    ) {
+      return;
+    }
+
+    setIsBroadcasting(true);
+    try {
+      const customCreds = ClientStorage.getDynamoCreds();
+      const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (customCreds) reqHeaders['x-dynamo-creds'] = JSON.stringify(customCreds);
+
+      const res = await fetch('/api/subscribers/notify', {
+        method: 'POST',
+        headers: reqHeaders,
+        body: JSON.stringify({
+          blogId: target.id,
+          blogTitle: target.title,
+          blogSlug: target.slug,
+          excerpt: target.excerpt,
+          authorName: target.author?.name || 'Gaurav Kumar Singh',
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(data.message || 'Newsletter campaign dispatched!', 'success');
+      } else {
+        showToast(data.error || data.message || 'Newsletter broadcast failed', 'error');
+      }
+    } catch {
+      showToast('Failed to send newsletter campaign', 'error');
+    } finally {
+      setIsBroadcasting(false);
+    }
+  };
+
   // Save Settings
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -719,6 +768,13 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
 
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
           <Link
+            href="/admin/stats"
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md shadow-indigo-600/25 flex items-center gap-1.5 transition-all"
+          >
+            <BarChart3 className="w-4 h-4" />
+            <span>Stats &amp; Analytics</span>
+          </Link>
+          <Link
             href="/admin/new"
             className="px-4 py-2 rounded-xl bg-amberBrand hover:bg-amberBrand/90 text-navy-950 font-bold text-xs shadow-md shadow-amberBrand/25 flex items-center gap-1.5 transition-all"
           >
@@ -829,6 +885,14 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
           <FileText className="w-3.5 h-3.5" />
           <span>Articles ({blogs.length})</span>
         </button>
+
+        <Link
+          href="/admin/stats"
+          className="px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/80"
+        >
+          <BarChart3 className="w-3.5 h-3.5" />
+          <span>Site Stats &amp; Insights</span>
+        </Link>
 
         <button
           onClick={() => setActiveTab('subscribers')}
@@ -1258,6 +1322,45 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
           ======================================================== */}
       {activeTab === 'subscribers' && (
         <div className="space-y-4">
+          {/* Broadcast Newsletter Campaign Bar */}
+          <div className="bg-gradient-to-r from-indigo-50 to-slate-50 dark:from-indigo-950/40 dark:to-navy-900 p-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-extrabold text-navy-900 dark:text-offwhite flex items-center gap-1.5">
+                <Send className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Send Newsletter Campaign (with Open &amp; Click Tracking)</span>
+              </h3>
+              <p className="text-[11px] text-charcoal-600 dark:text-slate-400 mt-0.5">
+                Broadcast a published article to all active subscribers and view open/click rates in{' '}
+                <Link href="/admin/stats?tab=subscribers" className="text-indigo-600 dark:text-indigo-400 font-bold underline">
+                  Site Stats &rarr; Subscribers
+                </Link>.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <select
+                value={broadcastBlogId || (blogs.find((b) => b.status === 'published')?.id || '')}
+                onChange={(e) => setBroadcastBlogId(e.target.value)}
+                className="px-3 py-2 bg-white dark:bg-navy-950 border border-slate-200 dark:border-navy-700 rounded-xl text-xs text-navy-900 dark:text-offwhite max-w-xs focus:outline-none focus:border-indigo-500"
+              >
+                {blogs
+                  .filter((b) => b.status === 'published')
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.title}
+                    </option>
+                  ))}
+              </select>
+              <button
+                onClick={handleBroadcastNewsletter}
+                disabled={isBroadcasting}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{isBroadcasting ? 'Sending...' : 'Send Newsletter'}</span>
+              </button>
+            </div>
+          </div>
+
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white dark:bg-navy-900 p-4 rounded-2xl border border-slate-200 dark:border-navy-700 shadow-sm">
             <div className="relative w-full sm:w-72">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-charcoal-400" />

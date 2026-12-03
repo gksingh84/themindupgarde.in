@@ -1,30 +1,49 @@
 import { NextResponse } from 'next/server';
-import { getSubscribersServer } from '@/lib/subscriber-service';
+import { getSubscribersServerAsync } from '@/lib/subscriber-service';
+import { sendSubscriberNewsletterCampaign } from '@/lib/notification-service';
+import { applyDynamoCredsHeader } from '@/lib/dynamodb';
 
 export async function POST(request: Request) {
   try {
-    const { blogTitle, blogSlug, excerpt, authorName } = await request.json();
-    const subscribers = getSubscribersServer();
-    const activeSubscribers = subscribers.filter((s) => s.status === 'active');
+    applyDynamoCredsHeader(request.headers.get('x-dynamo-creds'));
+    const { blogId, blogTitle, blogSlug, excerpt, authorName } = await request.json();
 
-    // Dispatch email notifications to all active subscribers
-    const sentEmails = activeSubscribers.map((sub) => ({
-      to: sub.email,
-      name: sub.name || sub.email.split('@')[0],
-      subject: `New Article: ${blogTitle} | The Mind Upgrade`,
-      articleLink: `https://themindupgrade.in/blog/${blogSlug}`,
-      sentAt: new Date().toISOString(),
-    }));
+    if (!blogTitle || !blogSlug) {
+      return NextResponse.json(
+        { error: 'blogTitle and blogSlug are required' },
+        { status: 400 }
+      );
+    }
 
-    console.log(`[EMAIL NOTIFICATION DISPATCH] Broadcasted "${blogTitle}" to ${sentEmails.length} subscribers.`);
+    const subscribers = await getSubscribersServerAsync();
+    const origin = new URL(request.url).origin;
+
+    const result = await sendSubscriberNewsletterCampaign({
+      blogId,
+      blogTitle,
+      blogSlug,
+      excerpt,
+      authorName,
+      subscribers,
+      origin,
+    });
 
     return NextResponse.json({
-      success: true,
-      sentCount: sentEmails.length,
-      subscribersNotified: sentEmails.map((e) => e.to),
-      message: `Successfully dispatched email notification to ${sentEmails.length} active subscribers!`,
+      success: result.sentCount > 0 || result.campaign.recipientCount === 0,
+      smtpConfigured: result.smtpConfigured,
+      campaignId: result.campaign.id,
+      sentCount: result.sentCount,
+      failedCount: result.failedCount,
+      recipientCount: result.campaign.recipientCount,
+      error: result.error || null,
+      message: result.smtpConfigured
+        ? `Sent newsletter to ${result.sentCount} of ${result.campaign.recipientCount} active subscribers.`
+        : `Logged campaign for ${result.campaign.recipientCount} subscribers (configure SMTP Password in Email Alerts to send live emails).`,
     });
   } catch (err) {
-    return NextResponse.json({ error: 'Failed to send subscriber notifications', details: String(err) }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Failed to send subscriber notifications', details: String(err) },
+      { status: 500 }
+    );
   }
 }

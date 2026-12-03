@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Header } from '@/components/Header';
 import { Footer } from '@/components/Footer';
 import { SearchModal } from '@/components/SearchModal';
+import { AnalyticsTracker } from '@/components/AnalyticsTracker';
 import { BlogPost } from '@/types/blog';
 import initialBlogs from '@/data/blogs.json';
 
@@ -24,6 +25,7 @@ export function LayoutWrapper({ children }: { children: React.ReactNode }) {
 
   return (
     <>
+      <AnalyticsTracker />
       <Header onSearchClick={() => setIsSearchOpen(true)} />
       <main className="flex-1">{children}</main>
       <Footer />
