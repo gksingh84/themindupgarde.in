@@ -621,62 +621,75 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
               </div>
             </div>
 
-            <div className="pt-4 overflow-x-auto">
+            <div className="overflow-x-auto overflow-y-hidden">
               <div
-                className={`h-56 flex items-end justify-between gap-1 sm:gap-2 px-1 border-b border-slate-200 dark:border-slate-800 ${
+                className={`pt-16 pb-1 ${
                   range === 'monthly' ? 'min-w-[680px]' : range === 'daily' ? 'min-w-[600px]' : ''
                 }`}
               >
-                {series.map((pt, idx) => {
-                  const viewH = pt.views > 0 ? Math.max(4, Math.round((pt.views / maxSeriesViews) * 100)) : 0;
-                  const visH = pt.visitors > 0 ? Math.max(4, Math.round((pt.visitors / maxSeriesViews) * 100)) : 0;
-                  const showLabel =
-                    range === 'monthly'
-                      ? idx % 5 === 0 || idx === series.length - 1
-                      : range === 'daily'
-                        ? idx % 3 === 0 || idx === series.length - 1
-                        : true;
+                <div className="h-52 flex items-end justify-between gap-1 sm:gap-2 px-1 border-b border-slate-200 dark:border-slate-800">
+                  {series.map((pt, idx) => {
+                    const viewH = pt.views > 0 ? Math.max(4, Math.round((pt.views / maxSeriesViews) * 100)) : 0;
+                    const visH = pt.visitors > 0 ? Math.max(4, Math.round((pt.visitors / maxSeriesViews) * 100)) : 0;
+                    const showLabel =
+                      range === 'monthly'
+                        ? idx % 5 === 0 || idx === series.length - 1
+                        : range === 'daily'
+                          ? idx % 3 === 0 || idx === series.length - 1
+                          : true;
+                    const tooltipAlignClass =
+                      idx <= 1
+                        ? 'left-0'
+                        : idx >= series.length - 2
+                          ? 'right-0'
+                          : 'left-1/2 -translate-x-1/2';
 
-                  return (
-                    <div
-                      key={pt.key}
-                      className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end group relative"
-                    >
-                      {/* Hover Tooltip */}
-                      <div className="absolute -top-12 opacity-0 group-hover:opacity-100 transition-opacity bg-slate-900 text-white text-[10px] py-1.5 px-2.5 rounded-xl pointer-events-none z-20 whitespace-nowrap shadow-xl border border-slate-700">
-                        <span className="block font-bold">
-                          {pt.label} {pt.subLabel ? `(${pt.subLabel})` : ''}
-                        </span>
-                        <span>{pt.views.toLocaleString()} Views</span> ·{' '}
-                        <span>{pt.visitors.toLocaleString()} Visitors</span>
-                      </div>
-
-                      <div className="w-full max-w-[34px] flex items-end gap-0.5 h-full justify-center">
+                    return (
+                      <div
+                        key={pt.key}
+                        className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end group relative"
+                      >
+                        {/* Hover Tooltip (fits cleanly inside pt-16 headroom above bars) */}
                         <div
-                          style={{ height: `${visH}%` }}
-                          className="w-1/2 bg-indigo-500/80 rounded-t-sm transition-all duration-300 group-hover:bg-indigo-400"
-                        />
-                        <div
-                          style={{ height: `${viewH}%` }}
-                          className="w-1/2 bg-cyan-500 rounded-t-sm transition-all duration-300 group-hover:bg-cyan-400"
-                        />
-                      </div>
+                          style={{ backgroundColor: '#0f172a', color: '#ffffff' }}
+                          className={`absolute -top-12 ${tooltipAlignClass} hidden group-hover:block text-[10px] py-1.5 px-2.5 rounded-xl pointer-events-none z-30 whitespace-nowrap shadow-xl border border-slate-700`}
+                        >
+                          <span className="block font-bold">
+                            {pt.label} {pt.subLabel ? `(${pt.subLabel})` : ''}
+                          </span>
+                          <span>{pt.views.toLocaleString()} Views</span> ·{' '}
+                          <span>{pt.visitors.toLocaleString()} Visitors</span>
+                        </div>
 
-                      <div className="h-7 flex flex-col items-center justify-start">
-                        {showLabel && (
-                          <>
-                            <span className="text-[10px] font-bold text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                              {pt.label}
-                            </span>
-                            {pt.subLabel && range !== 'monthly' && (
-                              <span className="text-[9px] text-slate-400">{pt.subLabel}</span>
-                            )}
-                          </>
-                        )}
+                        <div className="w-full max-w-[34px] flex-1 min-h-0 flex items-end gap-0.5 justify-center">
+                          <div
+                            style={{ height: `${visH}%` }}
+                            className="w-1/2 bg-indigo-500/80 rounded-t-sm transition-all duration-300 group-hover:bg-indigo-400"
+                            title={`${pt.visitors.toLocaleString()} Visitors`}
+                          />
+                          <div
+                            style={{ height: `${viewH}%` }}
+                            className="w-1/2 bg-cyan-500 rounded-t-sm transition-all duration-300 group-hover:bg-cyan-400"
+                            title={`${pt.views.toLocaleString()} Views`}
+                          />
+                        </div>
+
+                        <div className="h-7 shrink-0 flex flex-col items-center justify-start">
+                          {showLabel && (
+                            <>
+                              <span className="text-[10px] font-bold text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                {pt.label}
+                              </span>
+                              {pt.subLabel && range !== 'monthly' && (
+                                <span className="text-[9px] text-slate-400">{pt.subLabel}</span>
+                              )}
+                            </>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>
