@@ -684,3 +684,30 @@ hr {
   scrollbar-width: none;
 }
 
+/* Custom Per-Block Line Spacing & Paragraph Spacing (Editor + Published Article Parity) */
+.prose-editorial [data-lh="1.15"],
+.ProseMirror [data-lh="1.15"] { line-height: 1.15 !important; }
+.prose-editorial [data-lh="1.25"],
+.ProseMirror [data-lh="1.25"] { line-height: 1.25 !important; }
+.prose-editorial [data-lh="1.4"],
+.ProseMirror [data-lh="1.4"] { line-height: 1.4 !important; }
+.prose-editorial [data-lh="1.55"],
+.ProseMirror [data-lh="1.55"] { line-height: 1.55 !important; }
+.prose-editorial [data-lh="1.7"],
+.ProseMirror [data-lh="1.7"] { line-height: 1.7 !important; }
+.prose-editorial [data-lh="1.85"],
+.ProseMirror [data-lh="1.85"] { line-height: 1.85 !important; }
+
+.prose-editorial [data-ps="0"],
+.ProseMirror [data-ps="0"] { margin-bottom: 0 !important; }
+.prose-editorial [data-ps="0.25"],
+.ProseMirror [data-ps="0.25"] { margin-bottom: 0.25rem !important; }
+.prose-editorial [data-ps="0.5"],
+.ProseMirror [data-ps="0.5"] { margin-bottom: 0.5rem !important; }
+.prose-editorial [data-ps="0.75"],
+.ProseMirror [data-ps="0.75"] { margin-bottom: 0.75rem !important; }
+.prose-editorial [data-ps="1"],
+.ProseMirror [data-ps="1"] { margin-bottom: 1rem !important; }
+.prose-editorial [data-ps="1.5"],
+.ProseMirror [data-ps="1.5"] { margin-bottom: 1.5rem !important; }
+

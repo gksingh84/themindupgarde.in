@@ -183,6 +183,93 @@ const IndentExtension = Extension.create({
   },
 });
 
+const SPACING_NODE_TYPES = ['paragraph', 'heading', 'blockquote', 'bulletList', 'orderedList', 'listItem'];
+
+export const LINE_HEIGHT_OPTIONS = [
+  { label: '1.15', tag: 'Very Tight', value: '1.15' },
+  { label: '1.25', tag: 'Tight', value: '1.25' },
+  { label: '1.4', tag: 'Compact', value: '1.4' },
+  { label: '1.55', tag: 'Snug', value: '1.55' },
+  { label: '1.7', tag: 'Relaxed', value: '1.7' },
+  { label: '1.85', tag: 'Default', value: 'default' },
+];
+
+export const PARAGRAPH_SPACING_OPTIONS = [
+  { label: '0px', tag: 'None', value: '0' },
+  { label: '4px', tag: 'Minimal', value: '0.25' },
+  { label: '8px', tag: 'Compact', value: '0.5' },
+  { label: '12px', tag: 'Snug', value: '0.75' },
+  { label: '16px', tag: 'Medium', value: '1' },
+  { label: '24px', tag: 'Default', value: 'default' },
+];
+
+export const SPACING_PRESETS = [
+  { label: 'Tight', desc: '1.25 line · 4px gap', lh: '1.25', ps: '0.25' },
+  { label: 'Compact', desc: '1.4 line · 8px gap', lh: '1.4', ps: '0.5' },
+  { label: 'Balanced', desc: '1.55 line · 12px gap', lh: '1.55', ps: '0.75' },
+  { label: 'Default', desc: '1.85 line · 24px gap', lh: 'default', ps: 'default' },
+];
+
+// Custom TipTap Extension for Per-Block & Document Line Spacing and Paragraph Spacing
+const SpacingExtension = Extension.create({
+  name: 'spacing',
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: SPACING_NODE_TYPES,
+        attributes: {
+          lineHeight: {
+            default: null,
+            parseHTML: (element) => {
+              const attr = element.getAttribute('data-lh');
+              if (attr) return attr;
+              const lh = element.style?.lineHeight;
+              return lh && ['1.15', '1.25', '1.4', '1.55', '1.7', '1.85'].includes(lh) ? lh : null;
+            },
+            renderHTML: (attributes) => {
+              if (!attributes.lineHeight) return {};
+              return {
+                'data-lh': attributes.lineHeight,
+                style: `line-height: ${attributes.lineHeight};`,
+              };
+            },
+          },
+          paragraphSpacing: {
+            default: null,
+            parseHTML: (element) => {
+              const attr = element.getAttribute('data-ps');
+              if (attr !== null && attr !== '') return attr;
+              const mb = element.style?.marginBottom;
+              if (!mb) return null;
+              const map: Record<string, string> = {
+                '0': '0',
+                '0px': '0',
+                '0.25rem': '0.25',
+                '0.5rem': '0.5',
+                '0.75rem': '0.75',
+                '1rem': '1',
+                '1.5rem': '1.5',
+              };
+              return map[mb] ?? null;
+            },
+            renderHTML: (attributes) => {
+              if (attributes.paragraphSpacing === null || attributes.paragraphSpacing === undefined) {
+                return {};
+              }
+              const remVal = attributes.paragraphSpacing === '0' ? '0' : `${attributes.paragraphSpacing}rem`;
+              return {
+                'data-ps': attributes.paragraphSpacing,
+                style: `margin-bottom: ${remVal};`,
+              };
+            },
+          },
+        },
+      },
+    ];
+  },
+});
+
 // Custom TableRow, TableCell, and TableHeader allowing custom inline styles (height, padding, width)
 const CustomTableRow = TableRow.extend({
   addAttributes() {
@@ -437,6 +524,8 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
   // Typography Controls State
   const [showFontMenu, setShowFontMenu] = useState(false);
   const [showFontSizeMenu, setShowFontSizeMenu] = useState(false);
+  const [showSpacingMenu, setShowSpacingMenu] = useState(false);
+  const [spacingScope, setSpacingScope] = useState<'selection' | 'all'>('selection');
   const savedSelectionRef = React.useRef<{ from: number; to: number } | null>(null);
 
   const editor = useEditor({
@@ -447,6 +536,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       FontSizeExtension,
       Callout,
       IndentExtension,
+      SpacingExtension,
       Table.configure({
         resizable: true,
         HTMLAttributes: {
@@ -765,6 +855,74 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         .updateAttributes('blockquote', { indent: currentIndent - 1 })
         .run();
     }
+  };
+
+  const activeLineHeight =
+    (editor?.getAttributes('paragraph')?.lineHeight as string | undefined) ||
+    (editor?.getAttributes('heading')?.lineHeight as string | undefined) ||
+    (editor?.getAttributes('blockquote')?.lineHeight as string | undefined) ||
+    (editor?.getAttributes('listItem')?.lineHeight as string | undefined) ||
+    'default';
+
+  const activeParagraphSpacing =
+    (editor?.getAttributes('paragraph')?.paragraphSpacing as string | undefined) ??
+    (editor?.getAttributes('heading')?.paragraphSpacing as string | undefined) ??
+    (editor?.getAttributes('blockquote')?.paragraphSpacing as string | undefined) ??
+    (editor?.getAttributes('listItem')?.paragraphSpacing as string | undefined) ??
+    'default';
+
+  const applySpacingChanges = (
+    changes: { lineHeight?: string | null; paragraphSpacing?: string | null },
+    scopeOverride?: 'selection' | 'all'
+  ) => {
+    if (!editor) return;
+    const effectiveScope = scopeOverride || spacingScope;
+
+    if (effectiveScope === 'all') {
+      const { state, dispatch } = editor.view;
+      let tr = state.tr;
+      const targetSet = new Set(SPACING_NODE_TYPES);
+      state.doc.descendants((node, pos) => {
+        if (targetSet.has(node.type.name)) {
+          tr = tr.setNodeMarkup(pos, undefined, {
+            ...node.attrs,
+            ...changes,
+          });
+        }
+      });
+      dispatch(tr);
+      return;
+    }
+
+    if (savedSelectionRef.current) {
+      editor.chain().focus().setTextSelection(savedSelectionRef.current).run();
+    } else {
+      editor.chain().focus().run();
+    }
+
+    let chain = editor.chain().focus();
+    for (const nodeType of SPACING_NODE_TYPES) {
+      chain = chain.updateAttributes(nodeType, changes);
+    }
+    chain.run();
+  };
+
+  const applyLineHeight = (val: string) => {
+    const resolved = val === 'default' ? null : val;
+    applySpacingChanges({ lineHeight: resolved });
+  };
+
+  const applyParagraphSpacing = (val: string) => {
+    const resolved = val === 'default' ? null : val;
+    applySpacingChanges({ paragraphSpacing: resolved });
+  };
+
+  const applySpacingPreset = (lh: string, ps: string) => {
+    applySpacingChanges({
+      lineHeight: lh === 'default' ? null : lh,
+      paragraphSpacing: ps === 'default' ? null : ps,
+    });
+    setShowSpacingMenu(false);
   };
 
   const insertTable = (r?: number, c?: number, withHeader = true) => {
@@ -1332,6 +1490,193 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         >
           <Outdent className="w-4 h-4" />
         </button>
+
+        {/* Line Spacing & Paragraph Spacing Dropdown */}
+        <div className="relative">
+          <button
+            type="button"
+            onMouseDown={recordSelection}
+            onClick={() => {
+              setShowSpacingMenu(!showSpacingMenu);
+              setShowFontMenu(false);
+              setShowFontSizeMenu(false);
+              setShowCardsMenu(false);
+            }}
+            className={`px-2 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1 border ${
+              showSpacingMenu || activeLineHeight !== 'default' || activeParagraphSpacing !== 'default'
+                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-400'
+                : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-navy-700 hover:bg-slate-100 dark:hover:bg-navy-800'
+            }`}
+            title="Line Spacing & Paragraph Spacing"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5 text-amberBrand shrink-0" />
+            <span className="hidden md:inline">Spacing</span>
+            <ChevronDown className={`w-3 h-3 opacity-60 transition-transform ${showSpacingMenu ? 'rotate-180' : ''}`} />
+          </button>
+
+          {showSpacingMenu && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setShowSpacingMenu(false)} />
+              <div className="absolute left-0 mt-1.5 w-72 sm:w-80 max-h-[420px] overflow-y-auto p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-xl z-50 space-y-3 text-xs animate-in fade-in-50">
+                {/* Scope Switcher: Selected vs Entire Article */}
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-navy-800">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Apply To
+                  </span>
+                  <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-navy-950 border border-slate-200 dark:border-navy-800">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setSpacingScope('selection')}
+                      className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                        spacingScope === 'selection'
+                          ? 'bg-white dark:bg-navy-800 text-navy-900 dark:text-amberBrand shadow-2xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Selection
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setSpacingScope('all')}
+                      className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                        spacingScope === 'all'
+                          ? 'bg-white dark:bg-navy-800 text-navy-900 dark:text-amberBrand shadow-2xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Entire Article
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Presets */}
+                <div className="space-y-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">
+                    Quick Presets
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {SPACING_PRESETS.map((preset) => {
+                      const active =
+                        activeLineHeight === preset.lh && activeParagraphSpacing === preset.ps;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => applySpacingPreset(preset.lh, preset.ps)}
+                          className={`p-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 text-amber-900 dark:text-amber-200'
+                              : 'bg-slate-50 dark:bg-navy-950 border-slate-200 dark:border-navy-800 hover:border-amberBrand/60 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <div className="font-bold text-[11px]">{preset.label}</div>
+                          <div className="text-[9.5px] text-slate-500 dark:text-slate-400">
+                            {preset.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Line Spacing (Line Height) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      Line Spacing
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-amberBrand">
+                      {activeLineHeight === 'default' ? '1.85 (Default)' : activeLineHeight}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {LINE_HEIGHT_OPTIONS.map((opt) => {
+                      const active = activeLineHeight === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => applyLineHeight(opt.value)}
+                          className={`px-2 py-1.5 rounded-lg border text-center transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-navy-800 dark:bg-amberBrand text-white dark:text-navy-950 border-navy-800 dark:border-amberBrand font-bold'
+                              : 'bg-white dark:bg-navy-950 border-slate-200 dark:border-navy-800 hover:bg-slate-100 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          <div className="font-mono font-bold text-[11px]">{opt.label}</div>
+                          <div className="text-[9px] opacity-75">{opt.tag}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Paragraph Spacing (Margin Bottom) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      Paragraph Spacing
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-amberBrand">
+                      {activeParagraphSpacing === 'default'
+                        ? '24px (Default)'
+                        : `${Number(activeParagraphSpacing) * 16}px`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {PARAGRAPH_SPACING_OPTIONS.map((opt) => {
+                      const active = activeParagraphSpacing === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => applyParagraphSpacing(opt.value)}
+                          className={`px-2 py-1.5 rounded-lg border text-center transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-navy-800 dark:bg-amberBrand text-white dark:text-navy-950 border-navy-800 dark:border-amberBrand font-bold'
+                              : 'bg-white dark:bg-navy-950 border-slate-200 dark:border-navy-800 hover:bg-slate-100 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          <div className="font-mono font-bold text-[11px]">{opt.label}</div>
+                          <div className="text-[9px] opacity-75">{opt.tag}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* One-click Apply to Entire Article shortcut when in Selection mode */}
+                {spacingScope === 'selection' && (
+                  <div className="pt-2 border-t border-slate-100 dark:border-navy-800 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        applySpacingChanges(
+                          {
+                            lineHeight: activeLineHeight === 'default' ? null : activeLineHeight,
+                            paragraphSpacing:
+                              activeParagraphSpacing === 'default' ? null : activeParagraphSpacing,
+                          },
+                          'all'
+                        );
+                        setShowSpacingMenu(false);
+                      }}
+                      className="w-full py-1.5 px-2.5 rounded-lg bg-slate-100 dark:bg-navy-800 hover:bg-amberBrand/20 text-navy-800 dark:text-amberBrand font-bold text-[10.5px] transition-colors cursor-pointer text-center"
+                    >
+                      Apply Current Spacing to Entire Article
+                    </button>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
 
         <div className="w-px h-5 bg-slate-200 dark:bg-navy-800 mx-1" />
 
