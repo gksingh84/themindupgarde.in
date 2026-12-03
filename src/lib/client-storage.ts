@@ -105,9 +105,49 @@ export const ClientStorage = {
     if (typeof window === 'undefined') return;
     if (auth) {
       localStorage.setItem(ADMIN_AUTH_KEY, 'true');
+      // Automatically exclude admin/developer browser from reader view & visit counts
+      localStorage.setItem('tmu_exclude_tracking', 'true');
     } else {
       localStorage.removeItem(ADMIN_AUTH_KEY);
     }
+  },
+  isTrackingExcluded(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('tmu_exclude_tracking') === 'true';
+    } catch {
+      return false;
+    }
+  },
+  setTrackingExcluded(excluded: boolean): void {
+    if (typeof window === 'undefined') return;
+    try {
+      if (excluded) {
+        localStorage.setItem('tmu_exclude_tracking', 'true');
+      } else {
+        localStorage.setItem('tmu_exclude_tracking', 'false');
+      }
+    } catch {}
+  },
+  shouldSkipAnalyticsTracking(): boolean {
+    if (typeof window === 'undefined') return true;
+    const host = (window.location.hostname || '').toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local')
+    ) {
+      return true;
+    }
+    try {
+      const explicit = localStorage.getItem('tmu_exclude_tracking');
+      if (explicit === 'false') return false;
+      if (explicit === 'true') return true;
+    } catch {}
+    if (this.isAdminAuthenticated()) return true;
+    return false;
   },
   getCustomAdminPassword(): string {
     if (typeof window === 'undefined') return '';

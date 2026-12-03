@@ -236,16 +236,18 @@ export function BlogPostClientView({
     setHasLiked(ClientStorage.isLiked(post.slug));
     setIsBookmarked(ClientStorage.isBookmarked(post.slug));
 
-    // Register view count on read
-    fetch(`/api/blogs/${post.id}/view`, { method: 'POST' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && typeof data.views === 'number') {
-          setViews(data.views);
-          setPost((prev) => (prev ? { ...prev, views: data.views } : prev));
-        }
-      })
-      .catch(() => {});
+    // Register view count on read (skip localhost / admin / developer browser)
+    if (!ClientStorage.shouldSkipAnalyticsTracking()) {
+      fetch(`/api/blogs/${post.id}/view`, { method: 'POST' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && typeof data.views === 'number') {
+            setViews(data.views);
+            setPost((prev) => (prev ? { ...prev, views: data.views } : prev));
+          }
+        })
+        .catch(() => {});
+    }
 
     // Fetch comments
     fetch(`/api/comments?postSlug=${post.slug}`)

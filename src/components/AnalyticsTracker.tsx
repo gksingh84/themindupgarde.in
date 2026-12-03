@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
+import { ClientStorage } from '@/lib/client-storage';
 
 function getOrCreateVisitorId(): string {
   if (typeof window === 'undefined') return '';
@@ -80,6 +81,7 @@ export function AnalyticsTracker() {
   useEffect(() => {
     if (!pathname) return;
     if (pathname.startsWith('/admin') || pathname.startsWith('/api')) return;
+    if (ClientStorage.shouldSkipAnalyticsTracking()) return;
 
     const now = Date.now();
     // Guard against React StrictMode duplicate mount or instant double-fires within 4 seconds

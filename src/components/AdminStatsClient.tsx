@@ -199,10 +199,16 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
   const [summary, setSummary] = useState<AnalyticsSummaryPayload | null>(initialSummary || null);
   const [loading, setLoading] = useState(!initialSummary);
   const [hoveredSubIdx, setHoveredSubIdx] = useState<number | null>(null);
+  const [excludeThisBrowser, setExcludeThisBrowser] = useState(true);
   const { showToast } = useToast();
 
   useEffect(() => {
-    setIsAuthenticated(ClientStorage.isAdminAuthenticated());
+    const auth = ClientStorage.isAdminAuthenticated();
+    setIsAuthenticated(auth);
+    if (auth && localStorage.getItem('tmu_exclude_tracking') === null) {
+      ClientStorage.setTrackingExcluded(true);
+    }
+    setExcludeThisBrowser(ClientStorage.shouldSkipAnalyticsTracking());
     if (typeof window !== 'undefined') {
       const sp = new URLSearchParams(window.location.search);
       const t = sp.get('tab');
@@ -211,6 +217,18 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
       }
     }
   }, []);
+
+  const handleToggleBrowserExclusion = () => {
+    const next = !excludeThisBrowser;
+    ClientStorage.setTrackingExcluded(next);
+    setExcludeThisBrowser(next || ClientStorage.shouldSkipAnalyticsTracking());
+    showToast(
+      next
+        ? 'This browser is excluded from view and visit counts.'
+        : 'Browser exclusion disabled (note: localhost visits are always skipped).',
+      'info'
+    );
+  };
 
   const fetchSummary = useCallback(async (targetRange: StatsRange, targetYear: number) => {
     setLoading(true);
@@ -300,7 +318,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
             </div>
             <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">Admin Authentication</h1>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Enter password to access Jetpack-style analytics for themindupgrade.in
+              Enter password to access analytics for themindupgrade.in
             </p>
           </div>
 
@@ -392,14 +410,23 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
               <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
                 Stats &amp; Insights
               </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                WordPress-grade traffic, reader geography, site insights, and newsletter analytics
-              </p>
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleToggleBrowserExclusion}
+            className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+              excludeThisBrowser
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+            }`}
+            title="Skip counting views & visits from this desktop/browser"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{excludeThisBrowser ? 'Dev Exclusion: ON' : 'Dev Exclusion: OFF'}</span>
+          </button>
           <button
             onClick={() => fetchSummary(range, selectedYear)}
             className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-indigo-600 border border-slate-200 dark:border-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"

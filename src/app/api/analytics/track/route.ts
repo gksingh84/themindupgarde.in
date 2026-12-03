@@ -5,8 +5,23 @@ import { detectVisitorCountry, trackPageViewAsync } from '@/lib/analytics-servic
 
 const BOT_UA_REGEX = /bot|crawler|spider|slurp|mediapartners|facebookexternalhit|bingpreview|lighthouse|headlesschrome/i;
 
+function isLocalHostRequest(headers: Headers): boolean {
+  const host = (headers.get('host') || '').toLowerCase();
+  const origin = (headers.get('origin') || '').toLowerCase();
+  return (
+    host.startsWith('localhost') ||
+    host.startsWith('127.0.0.1') ||
+    host.startsWith('[::1]') ||
+    origin.includes('://localhost') ||
+    origin.includes('://127.0.0.1')
+  );
+}
+
 export async function POST(request: Request) {
   try {
+    if (isLocalHostRequest(request.headers)) {
+      return NextResponse.json({ success: true, skipped: 'localhost' });
+    }
     applyDynamoCredsHeader(request.headers.get('x-dynamo-creds'));
     const ua = request.headers.get('user-agent') || '';
     if (BOT_UA_REGEX.test(ua)) {
