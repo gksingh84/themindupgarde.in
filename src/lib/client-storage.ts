@@ -152,7 +152,7 @@ export const ClientStorage = {
   getCustomAdminPassword(): string {
     if (typeof window === 'undefined') return '';
     const stored = localStorage.getItem('tmu_custom_admin_password') || '';
-    if (stored === 'mindupgrade@7531' || stored === 'admin123') {
+    if (stored === 'mindupgrade@7531' || stored === 'admin123' || stored === 'adminpassword@7531') {
       localStorage.removeItem('tmu_custom_admin_password');
       return '';
     }
@@ -160,7 +160,12 @@ export const ClientStorage = {
   },
   setCustomAdminPassword(password: string): void {
     if (typeof window === 'undefined') return;
-    if (password && password !== 'mindupgrade@7531' && password !== 'admin123') {
+    if (
+      password &&
+      password !== 'mindupgrade@7531' &&
+      password !== 'admin123' &&
+      password !== 'adminpassword@7531'
+    ) {
       localStorage.setItem('tmu_custom_admin_password', password);
     } else {
       localStorage.removeItem('tmu_custom_admin_password');
@@ -170,10 +175,13 @@ export const ClientStorage = {
     if (!entered) return false;
     const trimmed = entered.trim();
     if (trimmed === 'mindupgrade@7531' || trimmed === 'admin123') return false;
+    const custom = this.getCustomAdminPassword();
+    // If a custom password is saved on this browser, NEVER accept the default password
+    if (custom) {
+      return trimmed === custom;
+    }
     if (trimmed === 'adminpassword@7531') return true;
     if (process.env.NEXT_PUBLIC_ADMIN_PASSWORD && trimmed === process.env.NEXT_PUBLIC_ADMIN_PASSWORD) return true;
-    const custom = this.getCustomAdminPassword();
-    if (custom && trimmed === custom) return true;
     return false;
   },
 

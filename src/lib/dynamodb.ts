@@ -222,6 +222,7 @@ export function isBlogItem(b: any): boolean {
       'comment',
       'analytics_day',
       'email_campaign',
+      'admin_auth',
       'notification_settings',
       'notification_logs',
       'stats_reset_marker',
@@ -282,7 +283,7 @@ export async function getAllBlogsFromDynamoDB(): Promise<BlogPost[] | null> {
           !idStr.startsWith('analytics#') &&
           !idStr.startsWith('campaign#') &&
           !idStr.startsWith('setting#') &&
-          !['subscriber', 'comment', 'analytics_day', 'email_campaign', 'notification_settings', 'notification_logs', 'stats_reset_marker', 'deleted_blogs_marker'].includes(typeStr) &&
+          !['subscriber', 'comment', 'analytics_day', 'email_campaign', 'admin_auth', 'notification_settings', 'notification_logs', 'stats_reset_marker', 'deleted_blogs_marker'].includes(typeStr) &&
           !email &&
           !content &&
           !slug &&
@@ -1675,6 +1676,64 @@ export async function recordEmailCampaignEventInDynamoDB(
     return true;
   } catch (error) {
     console.warn(`DynamoDB recordEmailCampaignEvent (${eventType}) notice:`, error);
+    return false;
+  }
+}
+
+// =====================================================================
+// ADMIN AUTH PASSWORD PERSISTENCE (DynamoDB)
+// =====================================================================
+
+export async function getAdminAuthFromDynamoDB(): Promise<{
+  passwordHash: string;
+  isCustom: boolean;
+  updatedAt: string;
+} | null> {
+  if (!isDynamoDBConfigured()) return null;
+  try {
+    const client = getDynamoDBClient();
+    const res = await client.send(
+      new GetCommand({
+        TableName: getDynamoTableName(),
+        Key: { id: '__tmu_admin_auth' },
+      })
+    );
+    if (res.Item && res.Item.passwordHash) {
+      return {
+        passwordHash: String(res.Item.passwordHash),
+        isCustom: Boolean(res.Item.isCustom),
+        updatedAt: String(res.Item.updatedAt || new Date().toISOString()),
+      };
+    }
+  } catch (error) {
+    console.warn('DynamoDB getAdminAuth notice:', error);
+  }
+  return null;
+}
+
+export async function saveAdminAuthToDynamoDB(config: {
+  passwordHash: string;
+  isCustom: boolean;
+  updatedAt: string;
+}): Promise<boolean> {
+  if (!isDynamoDBConfigured() || !config?.passwordHash) return false;
+  try {
+    const client = getDynamoDBClient();
+    await client.send(
+      new PutCommand({
+        TableName: getDynamoTableName(),
+        Item: {
+          id: '__tmu_admin_auth',
+          type: 'admin_auth',
+          passwordHash: config.passwordHash,
+          isCustom: config.isCustom,
+          updatedAt: config.updatedAt,
+        },
+      })
+    );
+    return true;
+  } catch (error) {
+    console.warn('DynamoDB saveAdminAuth notice:', error);
     return false;
   }
 }

@@ -77,7 +77,7 @@ export function ChangePasswordModal({
     }
 
     if (currentPassword.trim() === 'mindupgrade@7531' || currentPassword.trim() === 'admin123') {
-      setError('The old password has been disabled. Please use adminpassword@7531 as current password.');
+      setError('This old password has been disabled.');
       return;
     }
 
@@ -103,48 +103,33 @@ export function ChangePasswordModal({
 
     setSubmitting(true);
     try {
+      const customCreds = ClientStorage.getDynamoCreds();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (customCreds) headers['x-dynamo-creds'] = JSON.stringify(customCreds);
+
       const res = await fetch('/api/admin/auth', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ currentPassword, newPassword }),
       });
 
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        // Fallback check: ClientStorage fallback if offline or serverless file lock
-        const isClientValid = ClientStorage.validateAdminPassword(currentPassword);
-        if (isClientValid) {
-          ClientStorage.setCustomAdminPassword(newPassword);
-          fetch('/api/admin/auth', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ direct: true, newPassword }),
-          }).catch(() => {});
-          showToast('Admin password updated successfully!', 'success');
-          if (onPasswordChanged) onPasswordChanged();
-          onClose();
-          return;
-        }
         setError(data.error || 'Failed to update password. Please check your current password.');
         return;
       }
 
       // Synchronize client storage
       ClientStorage.setCustomAdminPassword(newPassword);
-      fetch('/api/admin/auth', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ direct: true, newPassword }),
-      }).catch(() => {});
       showToast('Admin password updated successfully!', 'success');
       if (onPasswordChanged) onPasswordChanged();
       onClose();
     } catch {
-      // Offline fallback
+      // Offline fallback when network is unreachable
       if (ClientStorage.validateAdminPassword(currentPassword)) {
         ClientStorage.setCustomAdminPassword(newPassword);
-        showToast('Admin password updated successfully!', 'success');
+        showToast('Admin password updated locally (offline mode)', 'success');
         if (onPasswordChanged) onPasswordChanged();
         onClose();
       } else {

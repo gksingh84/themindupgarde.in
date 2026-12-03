@@ -264,31 +264,35 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
     const entered = password.trim();
 
     if (entered === 'mindupgrade@7531' || entered === 'admin123') {
-      showToast('This old password has been disabled. Please enter adminpassword@7531', 'error');
-      return;
-    }
-
-    if (entered === 'adminpassword@7531') {
-      ClientStorage.setCustomAdminPassword('adminpassword@7531');
-      ClientStorage.setAdminAuthenticated(true);
-      setIsAuthenticated(true);
-      showToast('Welcome back, Admin!', 'success');
+      showToast('This old password has been disabled.', 'error');
       return;
     }
 
     try {
+      const customCreds = ClientStorage.getDynamoCreds();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (customCreds) headers['x-dynamo-creds'] = JSON.stringify(customCreds);
+
       const res = await fetch('/api/admin/auth', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ password: entered }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        if (entered !== 'adminpassword@7531') {
+          ClientStorage.setCustomAdminPassword(entered);
+        } else {
+          ClientStorage.setCustomAdminPassword('');
+        }
         ClientStorage.setAdminAuthenticated(true);
         setIsAuthenticated(true);
         showToast('Welcome back, Admin!', 'success');
         return;
       }
+
+      showToast(data.error || 'Incorrect password. Please enter your current admin password.', 'error');
+      return;
     } catch {}
 
     if (ClientStorage.validateAdminPassword(entered)) {

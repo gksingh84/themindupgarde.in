@@ -183,33 +183,26 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
       })
       .catch(() => {});
 
-    // Purge old custom password if still present in client localStorage
+    // Purge legacy/default password entries if mistakenly cached in client localStorage
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('tmu_custom_admin_password');
-      if (stored === 'mindupgrade@7531' || stored === 'admin123') {
+      if (stored === 'mindupgrade@7531' || stored === 'admin123' || stored === 'adminpassword@7531') {
         localStorage.removeItem('tmu_custom_admin_password');
       }
     }
 
-    const customPass = ClientStorage.getCustomAdminPassword();
-    if (customPass && customPass !== 'mindupgrade@7531' && customPass !== 'admin123') {
-      setIsDefaultPassword(false);
-      // Synchronize server cache with the custom password
-      fetch('/api/admin/auth', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ direct: true, newPassword: customPass }),
-      }).catch(() => {});
-    } else {
-      fetch('/api/admin/auth')
-        .then((r) => r.json())
-        .then((d) => {
-          if (d && typeof d.isCustom === 'boolean') {
-            setIsDefaultPassword(!d.isCustom);
-          }
-        })
-        .catch(() => {});
-    }
+    // Authoritative check against DynamoDB / server auth config
+    fetch('/api/admin/auth', { headers: reqHeaders, cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d && typeof d.isCustom === 'boolean') {
+          setIsDefaultPassword(!d.isCustom);
+        }
+      })
+      .catch(() => {
+        const customPass = ClientStorage.getCustomAdminPassword();
+        if (customPass) setIsDefaultPassword(false);
+      });
   }, [initialBlogs]);
 
   // Fetch subscribers & settings when authenticated
@@ -248,58 +241,42 @@ export function AdminDashboardClient({ initialBlogs }: AdminDashboardClientProps
     e.preventDefault();
     const entered = password.trim();
 
-    // 0. Explicitly block retired/old passwords
     if (entered === 'mindupgrade@7531' || entered === 'admin123') {
-      showToast('This old password has been disabled. Please enter adminpassword@7531', 'error');
+      showToast('This old password has been disabled.', 'error');
       return;
     }
 
-    // 1. Direct match with configured admin password
-    if (entered === 'adminpassword@7531') {
-      ClientStorage.setCustomAdminPassword('adminpassword@7531');
-      ClientStorage.setAdminAuthenticated(true);
-      setIsAuthenticated(true);
-      showToast('Welcome to The Mind Upgrade Editorial CMS!', 'success');
-      // Keep server synchronized
-      fetch('/api/admin/auth', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ direct: true, newPassword: 'adminpassword@7531' }),
-      }).catch(() => {});
-      return;
-    }
-
-    // 2. Custom password saved in this browser
-    const customPass = ClientStorage.getCustomAdminPassword();
-    if (customPass && customPass !== 'mindupgrade@7531' && customPass !== 'admin123' && entered === customPass) {
-      ClientStorage.setAdminAuthenticated(true);
-      setIsAuthenticated(true);
-      showToast('Welcome back to The Mind Upgrade Editorial CMS!', 'success');
-      fetch('/api/admin/auth', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ direct: true, newPassword: customPass }),
-      }).catch(() => {});
-      return;
-    }
-
-    // 3. Query server API
+    // Always verify against authoritative server / DynamoDB auth endpoint first
     try {
+      const customCreds = ClientStorage.getDynamoCreds();
+      const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (customCreds) reqHeaders['x-dynamo-creds'] = JSON.stringify(customCreds);
+
       const res = await fetch('/api/admin/auth', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: reqHeaders,
         body: JSON.stringify({ password: entered }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        if (entered !== 'adminpassword@7531') {
+          ClientStorage.setCustomAdminPassword(entered);
+        } else {
+          ClientStorage.setCustomAdminPassword('');
+        }
+        setIsDefaultPassword(!data.isCustom);
         ClientStorage.setAdminAuthenticated(true);
         setIsAuthenticated(true);
         showToast('Welcome to The Mind Upgrade Editorial CMS!', 'success');
         return;
       }
+
+      // Server explicitly rejected password (401) — do NOT bypass with client fallback
+      showToast(data.error || 'Incorrect password. Please enter your current admin password.', 'error');
+      return;
     } catch {}
 
-    // 4. Fallback client validation when server is unreachable
+    // Offline / unreachable server fallback only
     if (ClientStorage.validateAdminPassword(entered)) {
       ClientStorage.setAdminAuthenticated(true);
       setIsAuthenticated(true);

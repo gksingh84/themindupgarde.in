@@ -2,6 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
+import {
+  isDynamoDBConfigured,
+  getAdminAuthFromDynamoDB,
+  saveAdminAuthToDynamoDB,
+} from '@/lib/dynamodb';
 
 const AUTH_FILE = path.join(process.cwd(), 'src/data/auth.json');
 const TMP_AUTH_FILE = path.join(os.tmpdir(), 'tmu_auth.json');
@@ -27,25 +32,23 @@ function hashPassword(password: string): string {
   return crypto.createHash('sha256').update(password.trim()).digest('hex');
 }
 
+function getDefaultHash(): string {
+  return hashPassword(DEFAULT_PASSWORD);
+}
+
 export function getAuthConfig(): AuthConfig {
+  const defaultHash = getDefaultHash();
+
   // 1. Check TMP_AUTH_FILE (writable on AWS Lambda / Amplify)
   try {
     if (fs.existsSync(TMP_AUTH_FILE)) {
       const data = fs.readFileSync(TMP_AUTH_FILE, 'utf-8');
       const parsed = JSON.parse(data);
       if (parsed && parsed.passwordHash && !FORBIDDEN_HASHES.includes(parsed.passwordHash)) {
-        return parsed;
-      } else if (parsed && FORBIDDEN_HASHES.includes(parsed.passwordHash)) {
-        // Overwrite obsolete/forbidden tmp hash with the current admin password hash
-        try {
-          const resetConfig: AuthConfig = {
-            passwordHash: hashPassword(DEFAULT_PASSWORD),
-            isCustom: true,
-            updatedAt: new Date().toISOString(),
-          };
-          fs.writeFileSync(TMP_AUTH_FILE, JSON.stringify(resetConfig, null, 2), 'utf-8');
-          return resetConfig;
-        } catch {}
+        return {
+          ...parsed,
+          isCustom: parsed.passwordHash !== defaultHash,
+        };
       }
     }
   } catch (err) {
@@ -58,7 +61,10 @@ export function getAuthConfig(): AuthConfig {
       const data = fs.readFileSync(AUTH_FILE, 'utf-8');
       const parsed = JSON.parse(data);
       if (parsed && parsed.passwordHash && !FORBIDDEN_HASHES.includes(parsed.passwordHash)) {
-        return parsed;
+        return {
+          ...parsed,
+          isCustom: parsed.passwordHash !== defaultHash,
+        };
       }
     }
   } catch (err) {
@@ -67,25 +73,55 @@ export function getAuthConfig(): AuthConfig {
 
   // 3. Fallback to default password
   return {
-    passwordHash: hashPassword(DEFAULT_PASSWORD),
-    isCustom: true,
+    passwordHash: defaultHash,
+    isCustom: false,
     updatedAt: new Date().toISOString(),
   };
+}
+
+export async function getAuthConfigAsync(): Promise<AuthConfig> {
+  const defaultHash = getDefaultHash();
+
+  if (isDynamoDBConfigured()) {
+    const dbConfig = await getAdminAuthFromDynamoDB();
+    if (dbConfig && dbConfig.passwordHash && !FORBIDDEN_HASHES.includes(dbConfig.passwordHash)) {
+      const resolved: AuthConfig = {
+        ...dbConfig,
+        isCustom: dbConfig.passwordHash !== defaultHash,
+      };
+      // Mirror to TMP_AUTH_FILE for fast fallback
+      try {
+        fs.writeFileSync(TMP_AUTH_FILE, JSON.stringify(resolved, null, 2), 'utf-8');
+      } catch {}
+      return resolved;
+    }
+  }
+
+  return getAuthConfig();
 }
 
 export function verifyAdminPassword(password: string): boolean {
   if (!password) return false;
   const trimmed = password.trim();
 
-  // Explicitly block deprecated/old passwords
   if (FORBIDDEN_PASSWORDS.includes(trimmed)) {
     return false;
   }
 
-  if (trimmed === 'adminpassword@7531' || trimmed === DEFAULT_PASSWORD) return true;
   const config = getAuthConfig();
-  const inputHash = hashPassword(trimmed);
-  return inputHash === config.passwordHash;
+  return hashPassword(trimmed) === config.passwordHash;
+}
+
+export async function verifyAdminPasswordAsync(password: string): Promise<boolean> {
+  if (!password) return false;
+  const trimmed = password.trim();
+
+  if (FORBIDDEN_PASSWORDS.includes(trimmed)) {
+    return false;
+  }
+
+  const config = await getAuthConfigAsync();
+  return hashPassword(trimmed) === config.passwordHash;
 }
 
 export function setAdminPasswordDirect(newPassword: string): boolean {
@@ -93,15 +129,15 @@ export function setAdminPasswordDirect(newPassword: string): boolean {
   const trimmed = newPassword.trim();
   if (FORBIDDEN_PASSWORDS.includes(trimmed)) return false;
 
+  const newHash = hashPassword(trimmed);
   const updatedConfig: AuthConfig = {
-    passwordHash: hashPassword(trimmed),
-    isCustom: true,
+    passwordHash: newHash,
+    isCustom: newHash !== getDefaultHash(),
     updatedAt: new Date().toISOString(),
   };
 
   let saved = false;
 
-  // 1. Write to TMP_AUTH_FILE (always succeeds on Lambda / Amplify)
   try {
     fs.writeFileSync(TMP_AUTH_FILE, JSON.stringify(updatedConfig, null, 2), 'utf-8');
     saved = true;
@@ -109,7 +145,6 @@ export function setAdminPasswordDirect(newPassword: string): boolean {
     console.error('Error writing tmp auth.json:', err);
   }
 
-  // 2. Attempt write to project AUTH_FILE
   try {
     const dir = path.dirname(AUTH_FILE);
     if (!fs.existsSync(dir)) {
@@ -117,8 +152,29 @@ export function setAdminPasswordDirect(newPassword: string): boolean {
     }
     fs.writeFileSync(AUTH_FILE, JSON.stringify(updatedConfig, null, 2), 'utf-8');
     saved = true;
-  } catch (err) {
+  } catch {
     // Expected EROFS on serverless Lambda
+  }
+
+  return saved;
+}
+
+export async function setAdminPasswordAsync(newPassword: string): Promise<boolean> {
+  if (!newPassword || newPassword.trim().length < 6) return false;
+  const trimmed = newPassword.trim();
+  if (FORBIDDEN_PASSWORDS.includes(trimmed)) return false;
+
+  const newHash = hashPassword(trimmed);
+  const updatedConfig: AuthConfig = {
+    passwordHash: newHash,
+    isCustom: newHash !== getDefaultHash(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  let saved = setAdminPasswordDirect(trimmed);
+  if (isDynamoDBConfigured()) {
+    const dbSaved = await saveAdminAuthToDynamoDB(updatedConfig);
+    if (dbSaved) saved = true;
   }
 
   return saved;
@@ -131,19 +187,37 @@ export function changeAdminPassword(
   if (!currentPassword) {
     return { success: false, error: 'Current password is required.' };
   }
-
   if (!newPassword || newPassword.trim().length < 6) {
     return { success: false, error: 'New password must be at least 6 characters long.' };
   }
-
   if (!verifyAdminPassword(currentPassword)) {
     return { success: false, error: 'Current password is incorrect.' };
   }
 
   const success = setAdminPasswordDirect(newPassword);
-  if (success) {
-    return { success: true };
+  return success
+    ? { success: true }
+    : { success: false, error: 'Failed to write updated password to server.' };
+}
+
+export async function changeAdminPasswordAsync(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!currentPassword) {
+    return { success: false, error: 'Current password is required.' };
+  }
+  if (!newPassword || newPassword.trim().length < 6) {
+    return { success: false, error: 'New password must be at least 6 characters long.' };
   }
 
-  return { success: false, error: 'Failed to write updated password to server.' };
+  const isCurrentValid = await verifyAdminPasswordAsync(currentPassword);
+  if (!isCurrentValid) {
+    return { success: false, error: 'Current password is incorrect.' };
+  }
+
+  const success = await setAdminPasswordAsync(newPassword);
+  return success
+    ? { success: true }
+    : { success: false, error: 'Failed to save updated password to cloud storage.' };
 }
