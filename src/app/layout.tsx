@@ -10,13 +10,14 @@ export const metadata: Metadata = {
     template: '%s | The Mind Upgrade',
   },
   description:
-    'A premium independent publishing platform exploring Personal Finance, Insurance, Psychology, Economy, and Practical Daily Wisdom.',
+    'A premium independent publishing platform exploring Personal Finance, Insurance, Psychology, Artificial Intelligence, and Practical Daily Wisdom.',
   keywords: [
     'The Mind Upgrade',
     'Personal Finance',
     'Insurance Guide',
     'Psychology and Decision Making',
-    'Economy and Current Affairs',
+    'Artificial Intelligence',
+    'AI for Everyone',
     'Daily Insights',
     'Financial Literacy',
     'Mental Models',
@@ -93,7 +94,7 @@ export default function RootLayout({
                   url: 'https://themindupgrade.in',
                   name: 'The Mind Upgrade',
                   description:
-                    'A premium independent publishing platform exploring Personal Finance, Insurance, Psychology, Economy, and Practical Daily Wisdom.',
+                    'A premium independent publishing platform exploring Personal Finance, Insurance, Psychology, Artificial Intelligence, and Practical Daily Wisdom.',
                   publisher: {
                     '@id': 'https://themindupgrade.in/#organization',
                   },

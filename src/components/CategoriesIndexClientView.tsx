@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Brain,
   TrendingUp,
+  Cpu,
   Lightbulb,
   Compass,
   ArrowRight,
@@ -54,6 +55,8 @@ export function CategoriesIndexClientView({
         return <Brain className="w-6 h-6 text-navy-800 dark:text-amberBrand" />;
       case 'TrendingUp':
         return <TrendingUp className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />;
+      case 'Cpu':
+        return <Cpu className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />;
       case 'Lightbulb':
         return <Lightbulb className="w-6 h-6 text-amber-500" />;
       default:

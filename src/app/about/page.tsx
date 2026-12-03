@@ -1,6 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
-import { Sparkles, User, BookOpen, Lightbulb, ArrowRight, ShieldCheck, Compass, Coins, Brain, TrendingUp } from 'lucide-react';
+import { Sparkles, User, BookOpen, Lightbulb, ArrowRight, ShieldCheck, Compass, Coins, Brain, Cpu } from 'lucide-react';
 
 export const metadata = {
   title: 'About the Publication & Author | The Mind Upgrade',
@@ -107,12 +107,12 @@ export default function AboutPage() {
           </div>
 
           <div className="p-6 rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-sm space-y-2">
-            <div className="p-2.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 w-fit">
-              <TrendingUp className="w-5 h-5" />
+            <div className="p-2.5 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 w-fit">
+              <Cpu className="w-5 h-5" />
             </div>
-            <h3 className="font-serif text-lg font-bold text-navy-800 dark:text-offwhite">Economy &amp; Current Affairs</h3>
+            <h3 className="font-serif text-lg font-bold text-navy-800 dark:text-offwhite">Artificial Intelligence</h3>
             <p className="text-xs text-charcoal-600 dark:text-slate-400 leading-relaxed">
-              Macroeconomic trends, RBI monetary policy committee decisions, inflation dynamics, and global supply chains.
+              Accessible guides to artificial intelligence, everyday AI tools, practical workflows, and AI for Everyone.
             </p>
           </div>
 

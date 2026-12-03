@@ -91,7 +91,7 @@ export function SearchModal({ isOpen, onClose, posts }: SearchModalProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Search money, insurance, psychology, economy, daily insights..."
+            placeholder="Search money, insurance, psychology, AI, daily insights..."
             className="w-full bg-transparent text-navy-800 dark:text-offwhite placeholder-charcoal-500 focus:outline-none text-base font-medium"
           />
           {query && (

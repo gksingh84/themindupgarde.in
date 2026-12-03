@@ -25,7 +25,7 @@ export async function GET() {
   <channel>
     <title>The Mind Upgrade</title>
     <link>${baseUrl}</link>
-    <description>Fresh Insights for a Smarter Life — Personal Finance, Insurance, Psychology, Economy, and Practical Knowledge.</description>
+    <description>Fresh Insights for a Smarter Life — Personal Finance, Insurance, Psychology, Artificial Intelligence, and Practical Knowledge.</description>
     <language>en-US</language>
     <atom:link href="${baseUrl}/rss.xml" rel="self" type="application/rss+xml" />
     <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>

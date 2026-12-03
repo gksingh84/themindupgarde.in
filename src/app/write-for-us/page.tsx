@@ -28,8 +28,8 @@ export default function WriteForUsPage() {
           <li><strong>Personal Finance:</strong> Systematic wealth building, debt optimization, tax planning, and behavioural finance.</li>
           <li><strong>Insurance:</strong> Deep dives into policy wordings, claims mechanics, and consumer protection.</li>
           <li><strong>Psychology:</strong> Cognitive biases, mental models, habit architectures, and decision making under uncertainty.</li>
-          <li><strong>Economy:</strong> Macro trends, banking policy, supply chains, and industrial analysis.</li>
-          <li><strong>Daily Insights:</strong> Everyday consumer rights, technology shifts, and life lessons.</li>
+          <li><strong>Artificial Intelligence:</strong> Practical AI tools, workflows, and accessible explainers under AI for Everyone.</li>
+          <li><strong>Daily Insights:</strong> Everyday consumer rights, government policies, technology shifts, and life lessons.</li>
         </ul>
 
         <h2>Submission Guidelines</h2>

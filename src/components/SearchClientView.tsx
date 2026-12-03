@@ -73,7 +73,7 @@ function SearchClientContent({ initialQuery = '', initialBlogs }: SearchClientVi
               {query ? `No articles found for "${query}"` : 'No search query provided'}
             </h3>
             <p className="text-xs text-charcoal-500">
-              Try searching with broader terms like &quot;investing&quot;, &quot;insurance&quot;, &quot;life insurance&quot;, or &quot;economy&quot;.
+              Try searching with broader terms like &quot;investing&quot;, &quot;insurance&quot;, &quot;life insurance&quot;, or &quot;artificial intelligence&quot;.
             </p>
           </div>
 

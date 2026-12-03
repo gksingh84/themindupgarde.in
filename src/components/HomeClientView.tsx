@@ -9,14 +9,15 @@ import { useToast } from '@/context/ToastContext';
 import { formatDateDDMMYYYY } from '@/lib/date-utils';
 import { getCategoryFallbackImage } from '@/lib/image-utils';
 import { ClientStorage } from '@/lib/client-storage';
-import { 
-  ArrowRight, 
-  Coins, 
-  ShieldCheck, 
-  Brain, 
-  TrendingUp, 
-  Lightbulb, 
-  Compass, 
+import {
+  ArrowRight,
+  Coins,
+  ShieldCheck,
+  Brain,
+  TrendingUp,
+  Cpu,
+  Lightbulb,
+  Compass,
   Send, 
   Sparkles, 
   Award, 
@@ -110,6 +111,8 @@ export function HomeClientView({
         return <Brain className="w-5 h-5 text-navy-800 dark:text-amberBrand" />;
       case 'TrendingUp':
         return <TrendingUp className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />;
+      case 'Cpu':
+        return <Cpu className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />;
       case 'Lightbulb':
         return <Lightbulb className="w-5 h-5 text-amber-500" />;
       default:

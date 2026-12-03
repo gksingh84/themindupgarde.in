@@ -241,8 +241,8 @@ export function BlogCard({ post, featured = false }: BlogCardProps) {
               <span className="truncate">
                 {post.category === 'Psychology and Self-Improvement'
                   ? 'Psychology'
-                  : post.category === 'Economy and Current Affairs'
-                  ? 'Economy'
+                  : post.category === 'Artificial Intelligence'
+                  ? 'AI'
                   : post.category}
               </span>
             </span>

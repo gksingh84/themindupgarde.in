@@ -65,7 +65,7 @@ export function Header({ onSearchClick, onSubscribeClick }: HeaderProps) {
     { name: 'Personal Finance', href: '/categories/personal-finance', slug: 'personal-finance' },
     { name: 'Insurance', href: '/categories/insurance', slug: 'insurance' },
     { name: 'Psychology', href: '/categories/psychology-and-self-improvement', slug: 'psychology-and-self-improvement' },
-    { name: 'Economy', href: '/categories/economy-and-current-affairs', slug: 'economy-and-current-affairs' },
+    { name: 'Artificial Intelligence', href: '/categories/artificial-intelligence', slug: 'artificial-intelligence' },
     { name: 'Daily Insights', href: '/categories/daily-insights', slug: 'daily-insights' },
   ];
 

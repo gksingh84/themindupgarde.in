@@ -2,7 +2,7 @@ export type CategoryType =
   | 'Personal Finance'
   | 'Insurance'
   | 'Psychology and Self-Improvement'
-  | 'Economy and Current Affairs'
+  | 'Artificial Intelligence'
   | 'Daily Insights';
 
 export type ArticleStatus = 'draft' | 'in_review' | 'scheduled' | 'published' | 'archived';

@@ -60,7 +60,7 @@ export function ContactClientView() {
   const faqs = [
     {
       q: 'How frequently is new content published on The Mind Upgrade?',
-      a: 'We publish 2 to 3 deep-dive, research-backed articles every week across Personal Finance, Insurance Awareness, Cognitive Psychology, Economy, and Daily Insights.',
+      a: 'We publish 2 to 3 deep-dive, research-backed articles every week across Personal Finance, Insurance Awareness, Cognitive Psychology, Artificial Intelligence, and Daily Insights.',
     },
     {
       q: 'Can I submit a guest article or pitch an essay?',

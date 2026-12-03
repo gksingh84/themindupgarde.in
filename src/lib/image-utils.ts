@@ -32,7 +32,9 @@ export function getCategoryFallbackImage(category?: string): string {
     cat.includes('deep-work') ||
     cat.includes('productivity') ||
     cat.includes('focus') ||
-    cat.includes('work')
+    cat.includes('work') ||
+    cat.includes('artificial') ||
+    cat === 'ai'
   ) {
     return '/images/deep-work.svg';
   }

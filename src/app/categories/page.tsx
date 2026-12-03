@@ -5,7 +5,7 @@ import { CategoriesIndexClientView } from '@/components/CategoriesIndexClientVie
 
 export const metadata = {
   title: 'Content Domains | The Mind Upgrade',
-  description: 'Explore curated articles in Personal Finance, Insurance, Psychology, Economy, and Practical Everyday Knowledge.',
+  description: 'Explore curated articles in Personal Finance, Insurance, Psychology, Artificial Intelligence, and Practical Everyday Knowledge.',
 };
 
 export default async function CategoriesPage() {
