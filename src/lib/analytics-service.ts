@@ -14,6 +14,7 @@ import { getBlogsServerAsync } from '@/lib/blog-service';
 import { getCommentsServerAsync } from '@/lib/comment-service';
 import { getSubscribersServerAsync } from '@/lib/subscriber-service';
 import { parseDate } from '@/lib/date-utils';
+import { scaleCountMapToTotal } from '@/lib/analytics-utils';
 
 const TMP_ANALYTICS_FILE = path.join(os.tmpdir(), 'tmu_analytics_days.json');
 const TMP_CAMPAIGNS_FILE = path.join(os.tmpdir(), 'tmu_email_campaigns.json');
@@ -305,7 +306,23 @@ export async function getAnalyticsSummaryAsync(
     isDynamoDBConfigured() ? getAllEmailCampaignsFromDynamoDB() : Promise.resolve(null),
   ]);
 
-  const days: DailyAnalyticsRecord[] = dynamoDays !== null ? dynamoDays : readLocalAnalyticsDays();
+  const rawDays: DailyAnalyticsRecord[] = dynamoDays !== null ? dynamoDays : readLocalAnalyticsDays();
+  // Normalize each day so pages, countries, devices, os, browsers, referrers, and hours strictly sum to day.views
+  const days: DailyAnalyticsRecord[] = rawDays.map((d) => {
+    const pagesSum = Object.values(d.pages || {}).reduce((s, v) => s + Number(v || 0), 0);
+    const hasPages = Object.keys(d.pages || {}).length > 0;
+    const canonicalViews = hasPages ? pagesSum : Number(d.views || 0);
+    return {
+      ...d,
+      views: canonicalViews,
+      countries: scaleCountMapToTotal(d.countries, canonicalViews),
+      devices: scaleCountMapToTotal(d.devices, canonicalViews),
+      os: scaleCountMapToTotal(d.os, canonicalViews),
+      browsers: scaleCountMapToTotal(d.browsers, canonicalViews),
+      referrers: scaleCountMapToTotal(d.referrers, canonicalViews),
+      hours: scaleCountMapToTotal(d.hours, canonicalViews),
+    };
+  });
   const campaigns: EmailCampaign[] =
     dynamoCampaigns !== null ? dynamoCampaigns : readLocalEmailCampaigns();
 
@@ -314,7 +331,7 @@ export async function getAnalyticsSummaryAsync(
     if (d && d.date) dayMap.set(d.date, d);
   }
 
-  // Determine active date ranges for Traffic Summary
+  // Determine active date ranges for Traffic Summary (exact parity with chart series)
   let currentDates: string[] = [];
   let previousDates: string[] = [];
 
@@ -328,9 +345,23 @@ export async function getAnalyticsSummaryAsync(
     for (let i = 29; i >= 0; i--) currentDates.push(shiftDateStr(todayStr, -i));
     for (let i = 59; i >= 30; i--) previousDates.push(shiftDateStr(todayStr, -i));
   } else {
-    // yearly (last 365 days or calendar year)
-    for (let i = 364; i >= 0; i--) currentDates.push(shiftDateStr(todayStr, -i));
-    for (let i = 729; i >= 365; i--) previousDates.push(shiftDateStr(todayStr, -i));
+    // Yearly: exact same 12 calendar months as the Yearly chart series
+    const currY = Number(todayStr.slice(0, 4));
+    const currM = Number(todayStr.slice(5, 7)); // 1-12
+    const startYearObj = new Date(Date.UTC(currY, currM - 1 - 11, 1));
+    const startStr = startYearObj.toISOString().slice(0, 10);
+    const prevStartStr = new Date(Date.UTC(currY, currM - 1 - 23, 1)).toISOString().slice(0, 10);
+
+    let cursor = startStr;
+    while (cursor <= todayStr) {
+      currentDates.push(cursor);
+      cursor = shiftDateStr(cursor, 1);
+    }
+    let prevCursor = prevStartStr;
+    while (prevCursor < startStr) {
+      previousDates.push(prevCursor);
+      prevCursor = shiftDateStr(prevCursor, 1);
+    }
   }
 
   const aggregateDates = (dateList: string[]) => {
@@ -543,53 +574,58 @@ export async function getAnalyticsSummaryAsync(
       .slice(0, 10);
   };
 
-  // Top Categories & Top Tags (use tracked period data if available, plus blog totals)
+  // Top Categories & Top Tags — strictly scoped to the selected timeframe so every panel stays in sync
   const catPostCounts: Record<string, number> = {};
-  const catTotalBlogViews: Record<string, number> = {};
-  const catTotalBlogLikes: Record<string, number> = {};
   const tagPostCounts: Record<string, number> = {};
-  const tagTotalBlogViews: Record<string, number> = {};
 
   for (const b of publishedBlogs) {
     const c = b.category || 'Uncategorized';
     catPostCounts[c] = (catPostCounts[c] || 0) + 1;
-    catTotalBlogViews[c] = (catTotalBlogViews[c] || 0) + (b.views || 0);
-    catTotalBlogLikes[c] = (catTotalBlogLikes[c] || 0) + (b.likes || 0);
 
     for (const t of b.tags || []) {
       const cleanT = String(t).trim();
       if (!cleanT) continue;
       tagPostCounts[cleanT] = (tagPostCounts[cleanT] || 0) + 1;
-      tagTotalBlogViews[cleanT] = (tagTotalBlogViews[cleanT] || 0) + (b.views || 0);
     }
   }
 
-  const useTrackedCat = Object.keys(currAgg.categories).length > 0;
-  const rawCatMap = useTrackedCat ? currAgg.categories : catTotalBlogViews;
-  const totalCatViews = Object.values(rawCatMap).reduce((s, v) => s + v, 0);
-  const topCategories = Object.entries(catPostCounts)
-    .map(([category, postsCount]) => {
-      const views = rawCatMap[category] || 0;
-      return {
-        category,
-        views,
-        likes: catTotalBlogLikes[category] || 0,
-        postsCount,
-        percentage: totalCatViews > 0 ? Math.round((views / totalCatViews) * 100) : 0,
-      };
-    })
-    .sort((a, b) => b.views - a.views || b.postsCount - a.postsCount);
+  // Sum tracked category views for this exact period, plus General / Site Pages for non-article pages (/, /about, etc.)
+  const trackedCatMap: Record<string, number> = { ...currAgg.categories };
+  const trackedCatSum = Object.values(trackedCatMap).reduce((s, v) => s + v, 0);
+  if (hasTrackedTraffic && currAgg.views > trackedCatSum) {
+    trackedCatMap['General / Site Pages'] = currAgg.views - trackedCatSum;
+  }
 
-  const useTrackedTags = Object.keys(currAgg.tags).length > 0;
-  const rawTagMap = useTrackedTags ? currAgg.tags : tagTotalBlogViews;
-  const topTags = Array.from(new Set([...Object.keys(tagPostCounts), ...Object.keys(rawTagMap)]))
-    .map((tag) => ({
-      tag,
-      views: rawTagMap[tag] || 0,
-      postsCount: tagPostCounts[tag] || 0,
-    }))
-    .sort((a, b) => b.views - a.views || b.postsCount - a.postsCount)
-    .slice(0, 15);
+  const allCategoryNames = Array.from(
+    new Set([...Object.keys(catPostCounts), ...Object.keys(trackedCatMap)])
+  );
+
+  const topCategories = hasTrackedTraffic
+    ? allCategoryNames
+        .map((category) => {
+          const views = trackedCatMap[category] || 0;
+          return {
+            category,
+            views,
+            postsCount: catPostCounts[category] || 0,
+            percentage: currAgg.views > 0 ? Math.round((views / currAgg.views) * 1000) / 10 : 0,
+          };
+        })
+        .filter((c) => c.views > 0)
+        .sort((a, b) => b.views - a.views || b.postsCount - a.postsCount)
+    : [];
+
+  const topTags = hasTrackedTraffic
+    ? Object.entries(currAgg.tags)
+        .map(([tag, views]) => ({
+          tag,
+          views,
+          postsCount: tagPostCounts[tag] || 0,
+        }))
+        .filter((t) => t.views > 0)
+        .sort((a, b) => b.views - a.views || b.postsCount - a.postsCount)
+        .slice(0, 15)
+    : [];
 
   // ==========================================================
   // SITE INSIGHTS (Year in Review, All-time, Popular Time/Day)
@@ -865,6 +901,13 @@ export async function clearHomepageVisitsAsync(): Promise<{
       day.browsers = {};
       day.referrers = {};
       day.hours = {};
+    } else {
+      day.countries = scaleCountMapToTotal(day.countries, day.views);
+      day.devices = scaleCountMapToTotal(day.devices, day.views);
+      day.os = scaleCountMapToTotal(day.os, day.views);
+      day.browsers = scaleCountMapToTotal(day.browsers, day.views);
+      day.referrers = scaleCountMapToTotal(day.referrers, day.views);
+      day.hours = scaleCountMapToTotal(day.hours, day.views);
     }
     viewsRemoved += homeViews;
     daysUpdated++;

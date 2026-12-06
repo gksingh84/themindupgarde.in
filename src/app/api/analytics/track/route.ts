@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { applyDynamoCredsHeader } from '@/lib/dynamodb';
 import { getBlogBySlugServerAsync } from '@/lib/blog-service';
 import { detectVisitorCountry, trackPageViewAsync } from '@/lib/analytics-service';
+import { CATEGORIES } from '@/data/categories';
 
 const BOT_UA_REGEX = /bot|crawler|spider|slurp|mediapartners|facebookexternalhit|bingpreview|lighthouse|headlesschrome/i;
 
@@ -66,8 +67,19 @@ export async function POST(request: Request) {
       }
     } else if (rawPath.startsWith('/categories/')) {
       const catSlug = decodeURIComponent(rawPath.replace(/^\/categories\//, '').split('/')[0] || '');
-      if (catSlug && !resolvedTitle) {
+      const matchedCat = CATEGORIES.find((c) => c.slug.toLowerCase() === catSlug.toLowerCase());
+      if (matchedCat) {
+        category = matchedCat.name;
+        if (!resolvedTitle) resolvedTitle = `Category: ${matchedCat.name}`;
+      } else if (catSlug && !resolvedTitle) {
         resolvedTitle = `Category: ${catSlug}`;
+      }
+    } else if (rawPath.startsWith('/tag/')) {
+      const tagSlug = decodeURIComponent(rawPath.replace(/^\/tag\//, '').split('/')[0] || '');
+      if (tagSlug) {
+        const cleanTag = tagSlug.replace(/-/g, ' ');
+        if (!tags.includes(cleanTag)) tags = [...tags, cleanTag];
+        if (!resolvedTitle) resolvedTitle = `Tag: ${cleanTag}`;
       }
     }
 

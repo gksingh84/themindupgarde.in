@@ -10,6 +10,7 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { BlogPost, Subscriber, Comment, DailyAnalyticsRecord, EmailCampaign } from '@/types/blog';
 import { getCategoryFallbackImage } from '@/lib/image-utils';
+import { scaleCountMapToTotal } from '@/lib/analytics-utils';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -1791,22 +1792,41 @@ export async function removeHomepageVisitsFromDynamoDB(): Promise<{
           })
         );
       } else {
+        const scaledCountries = scaleCountMapToTotal(day.countries, remainingViews);
+        const scaledDevices = scaleCountMapToTotal(day.devices, remainingViews);
+        const scaledOs = scaleCountMapToTotal(day.os, remainingViews);
+        const scaledBrowsers = scaleCountMapToTotal(day.browsers, remainingViews);
+        const scaledReferrers = scaleCountMapToTotal(day.referrers, remainingViews);
+        const scaledHours = scaleCountMapToTotal(day.hours, remainingViews);
+
         await client.send(
           new UpdateCommand({
             TableName: tableName,
             Key: { id: day.id },
             UpdateExpression:
-              'SET #views = :v, #pages = :p, #titles = :t, #updatedAt = :now',
+              'SET #views = :v, #pages = :p, #titles = :t, #countries = :c, #devices = :d, #os = :o, #browsers = :b, #referrers = :r, #hours = :h, #updatedAt = :now',
             ExpressionAttributeNames: {
               '#views': 'views',
               '#pages': 'pages',
               '#titles': 'pageTitles',
+              '#countries': 'countries',
+              '#devices': 'devices',
+              '#os': 'os',
+              '#browsers': 'browsers',
+              '#referrers': 'referrers',
+              '#hours': 'hours',
               '#updatedAt': 'updatedAt',
             },
             ExpressionAttributeValues: {
               ':v': remainingViews,
               ':p': updatedPages,
               ':t': updatedTitles,
+              ':c': scaledCountries,
+              ':d': scaledDevices,
+              ':o': scaledOs,
+              ':b': scaledBrowsers,
+              ':r': scaledReferrers,
+              ':h': scaledHours,
               ':now': new Date().toISOString(),
             },
           })

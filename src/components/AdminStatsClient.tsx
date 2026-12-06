@@ -87,7 +87,7 @@ export interface AnalyticsSummaryPayload {
   topCategories: Array<{
     category: string;
     views: number;
-    likes: number;
+    likes?: number;
     postsCount: number;
     percentage: number;
   }>;
@@ -751,11 +751,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <FileText className="w-5 h-5 text-indigo-500" />
-                  <span>
-                    {summary?.topPages && summary.topPages.length > 0
-                      ? `Top Pages (${rangeLabel})`
-                      : 'Top Read Articles (All-Time)'}
-                  </span>
+                  <span>Top Pages ({rangeLabel})</span>
                 </h2>
                 <div className="flex items-center gap-2">
                   {summary?.topPages?.some((p) => p.path === '/') && (
@@ -769,15 +765,27 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                       <span>{clearingHomepage ? 'Clearing...' : 'Clear Homepage (/) Visits'}</span>
                     </button>
                   )}
-                  <span className="text-xs text-slate-500">Views</span>
+                  <span className="text-xs font-semibold text-slate-500">
+                    {currTraffic.views.toLocaleString()} views
+                  </span>
                 </div>
               </div>
 
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {summary?.topPages && summary.topPages.length > 0 ? (
-                  summary.topPages.slice(0, 10).map((page, i) => {
-                    const topMax = summary.topPages[0]?.views || 1;
-                    const pct = Math.round((page.views / topMax) * 100);
+              {!summary?.topPages || summary.topPages.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <FileText className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+                  <p className="text-xs text-slate-500">
+                    No page views recorded in this {range} window yet.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {summary.topPages.map((page, i) => {
+                    const pct =
+                      currTraffic.views > 0 ? Math.round((page.views / currTraffic.views) * 1000) / 10 : 0;
+                    const barPct = summary.topPages[0]?.views
+                      ? Math.round((page.views / summary.topPages[0].views) * 100)
+                      : 0;
                     return (
                       <div key={page.path} className="py-3 space-y-1.5">
                         <div className="flex items-center justify-between gap-3 text-xs">
@@ -795,52 +803,21 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                             </Link>
                           </div>
                           <span className="font-extrabold text-slate-900 dark:text-white shrink-0">
-                            {page.views.toLocaleString()}
+                            {page.views.toLocaleString()}{' '}
+                            <span className="text-[10px] font-normal text-slate-500">({pct}%)</span>
                           </span>
                         </div>
                         <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
                           <div
-                            style={{ width: `${pct}%` }}
+                            style={{ width: `${barPct}%` }}
                             className="h-full rounded-full bg-indigo-500"
                           />
                         </div>
                       </div>
                     );
-                  })
-                ) : (
-                  (summary?.topBlogsAllTime || []).slice(0, 8).map((blog, i) => {
-                    const topMax = summary?.topBlogsAllTime?.[0]?.views || 1;
-                    const pct = blog.views > 0 ? Math.round((blog.views / topMax) * 100) : 0;
-                    return (
-                      <div key={blog.id} className="py-3 space-y-1.5">
-                        <div className="flex items-center justify-between gap-3 text-xs">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="text-[11px] font-bold text-slate-400 w-5">
-                              {i + 1}.
-                            </span>
-                            <Link
-                              href={`/blog/${blog.slug}`}
-                              target="_blank"
-                              className="font-semibold text-slate-800 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 truncate"
-                            >
-                              {blog.title}
-                            </Link>
-                          </div>
-                          <span className="font-extrabold text-slate-900 dark:text-white shrink-0">
-                            {blog.views.toLocaleString()}
-                          </span>
-                        </div>
-                        <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
-                          <div
-                            style={{ width: `${pct}%` }}
-                            className="h-full rounded-full bg-amber-500"
-                          />
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+                  })}
+                </div>
+              )}
             </div>
 
             {/* 3. Top Locations (Countries & Views) */}
@@ -850,7 +827,9 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                   <Globe className="w-5 h-5 text-emerald-500" />
                   <span>Top Locations</span>
                 </h2>
-                <span className="text-xs text-slate-500">Countries &amp; Views</span>
+                <span className="text-xs font-semibold text-slate-500">
+                  {currTraffic.views.toLocaleString()} views
+                </span>
               </div>
 
               {!summary?.topLocations || summary.topLocations.length === 0 ? (
@@ -924,42 +903,60 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
               </div>
 
               {taxonomySubTab === 'categories' ? (
-                <div className="space-y-3">
-                  {(summary?.topCategories || []).map((cat) => (
-                    <div key={cat.category} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-slate-800 dark:text-slate-200">
-                          {cat.category}{' '}
-                          <span className="text-[10px] font-normal text-slate-400">
-                            ({cat.postsCount} posts)
+                !summary?.topCategories || summary.topCategories.length === 0 ? (
+                  <div className="py-12 text-center space-y-2">
+                    <Layers className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+                    <p className="text-xs text-slate-500">
+                      No category views recorded in this {range} window yet.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {summary.topCategories.map((cat) => (
+                      <div key={cat.category} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            {cat.category}{' '}
+                            {cat.postsCount > 0 && (
+                              <span className="text-[10px] font-normal text-slate-400">
+                                ({cat.postsCount} posts)
+                              </span>
+                            )}
                           </span>
-                        </span>
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {cat.views.toLocaleString()} views ({cat.percentage}%)
-                        </span>
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {cat.views.toLocaleString()} views ({cat.percentage}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
+                          <div
+                            style={{ width: `${Math.min(100, cat.percentage)}%` }}
+                            className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-500"
+                          />
+                        </div>
                       </div>
-                      <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
-                        <div
-                          style={{ width: `${cat.percentage}%` }}
-                          className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-500"
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {(summary?.topTags || []).length === 0 ? (
-                    <p className="text-xs text-slate-500 py-8 text-center">No tags found.</p>
+                  {!summary?.topTags || summary.topTags.length === 0 ? (
+                    <div className="py-12 text-center space-y-2">
+                      <Tag className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
+                      <p className="text-xs text-slate-500">
+                        No tag views recorded in this {range} window yet.
+                      </p>
+                    </div>
                   ) : (
-                    (summary?.topTags || []).slice(0, 10).map((t) => (
+                    summary.topTags.slice(0, 10).map((t) => (
                       <div key={t.tag} className="py-2.5 flex items-center justify-between text-xs">
                         <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
                           <Tag className="w-3.5 h-3.5 text-indigo-500" />
                           <span>{t.tag}</span>
-                          <span className="text-[10px] text-slate-400 font-normal">
-                            ({t.postsCount} articles)
-                          </span>
+                          {t.postsCount > 0 && (
+                            <span className="text-[10px] text-slate-400 font-normal">
+                              ({t.postsCount} articles)
+                            </span>
+                          )}
                         </span>
                         <span className="font-bold text-slate-900 dark:text-white">
                           {t.views.toLocaleString()} views
@@ -1225,6 +1222,50 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
               </div>
             </div>
           </div>
+
+          {/* All-Time Top Read Articles (moved cleanly to Insights) */}
+          {summary.topBlogsAllTime && summary.topBlogsAllTime.length > 0 && (
+            <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Award className="w-4 h-4 text-amber-500" />
+                  <span>Top Read Articles (All-Time)</span>
+                </h3>
+                <span className="text-xs text-slate-500">Historical Article Totals</span>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {summary.topBlogsAllTime.slice(0, 8).map((blog, i) => {
+                  const topMax = summary.topBlogsAllTime[0]?.views || 1;
+                  const pct = blog.views > 0 ? Math.round((blog.views / topMax) * 100) : 0;
+                  return (
+                    <div key={blog.id} className="py-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-bold text-slate-400 w-5">{i + 1}.</span>
+                          <Link
+                            href={`/blog/${blog.slug}`}
+                            target="_blank"
+                            className="font-semibold text-slate-800 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 truncate"
+                          >
+                            {blog.title}
+                          </Link>
+                        </div>
+                        <span className="font-extrabold text-slate-900 dark:text-white shrink-0">
+                          {blog.views.toLocaleString()} views
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-950 overflow-hidden">
+                        <div
+                          style={{ width: `${pct}%` }}
+                          className="h-full rounded-full bg-amber-500"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
