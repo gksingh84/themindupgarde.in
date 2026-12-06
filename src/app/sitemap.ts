@@ -3,7 +3,6 @@ import { getBlogsServerAsync } from '@/lib/blog-service';
 import { CATEGORIES } from '@/data/categories';
 import { parseDate } from '@/lib/date-utils';
 
-export const dynamic = 'force-dynamic';
 export const revalidate = 3600; // Revalidate sitemap every hour
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
@@ -31,7 +30,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.8,
   }));
 
-  const allBlogs = await getBlogsServerAsync(true);
+  const allBlogs = await getBlogsServerAsync();
   const blogs = allBlogs.filter((b) => b.status === 'published');
   const blogPages: MetadataRoute.Sitemap = blogs.map((post) => ({
     url: `${baseUrl}/blog/${post.slug}`,

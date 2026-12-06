@@ -24,7 +24,7 @@ function serveStaticImage(relativePath: string): Response | null {
         headers: {
           'Content-Type': contentType,
           'Content-Length': String(buffer.length),
-          'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+          'Cache-Control': 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800',
         },
       });
     }
@@ -91,7 +91,7 @@ export async function GET(
           headers: {
             'Content-Type': contentType,
             'Content-Length': String(buffer.length),
-            'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+            'Cache-Control': 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800',
           },
         });
       }

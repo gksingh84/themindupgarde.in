@@ -74,8 +74,11 @@ export function HomeClientView({
       setHeroPost(updatedHero);
     }
 
-    // 2. Fetch fresh articles from DynamoDB cloud database in background
+    // 2. Only re-fetch /api/blogs on client if browser has custom DynamoDB credentials or SSR gave empty list
     const storedCreds = ClientStorage.getDynamoCreds();
+    if (!storedCreds && initialBlogs.length > 0) {
+      return;
+    }
     const headers: Record<string, string> = {};
     if (storedCreds) {
       headers['x-dynamo-creds'] = JSON.stringify(storedCreds);

@@ -31,8 +31,14 @@ export function BookmarksClientView({ initialBlogs }: BookmarksClientViewProps) 
     const merged = ClientStorage.getMergedBlogs(initialBlogs);
     setBlogs(merged);
 
-    // Fetch fresh articles from cloud database in background
+    // Only fetch from client if SSR list was empty or custom DynamoDB creds exist
     const storedCreds = ClientStorage.getDynamoCreds();
+    if (!storedCreds && initialBlogs.length > 0) {
+      return () => {
+        window.removeEventListener('tmu_bookmarks_updated', handleBookmarkChange);
+        window.removeEventListener('storage', handleBookmarkChange);
+      };
+    }
     const headers: Record<string, string> = {};
     if (storedCreds) {
       headers['x-dynamo-creds'] = JSON.stringify(storedCreds);

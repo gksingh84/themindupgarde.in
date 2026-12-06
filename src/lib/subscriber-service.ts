@@ -33,11 +33,10 @@ function isSampleSubscriber(sub: Subscriber): boolean {
   );
 }
 
-export async function getSubscribersServerAsync(): Promise<Subscriber[]> {
+export async function getSubscribersServerAsync(bypassCache = false): Promise<Subscriber[]> {
   if (isDynamoDBConfigured()) {
     try {
-      await purgeSampleSubscribersFromDynamoDB();
-      const dynamoSubs = await getAllSubscribersFromDynamoDB();
+      const dynamoSubs = await getAllSubscribersFromDynamoDB({ bypassCache });
       if (dynamoSubs) {
         const actualSubs = dynamoSubs.filter((s) => !isSampleSubscriber(s));
         return actualSubs;

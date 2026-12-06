@@ -29,7 +29,7 @@ const TMP_DATA_FILE = path.join(os.tmpdir(), 'tmu_blogs.json');
 // In-memory cache for fast SSR response and minimizing DynamoDB RCUs
 let cachedBlogs: BlogPost[] | null = null;
 let lastCacheTime = 0;
-const CACHE_TTL_MS = 60000; // 60 seconds in-memory cache
+const CACHE_TTL_MS = 120000; // 2 minutes in-memory cache
 
 /**
  * Reads blogs asynchronously, prioritizing AWS DynamoDB if configured,
@@ -43,7 +43,7 @@ export async function getBlogsServerAsync(forceRefresh = false): Promise<BlogPos
 
   if (isDynamoDBConfigured()) {
     try {
-      const dynamoBlogs = await getAllBlogsFromDynamoDB();
+      const dynamoBlogs = await getAllBlogsFromDynamoDB({ bypassCache: forceRefresh });
       if (dynamoBlogs && dynamoBlogs.length > 0) {
         const localBlogs = getBlogsServer();
         const localMap = new Map(localBlogs.map((b) => [b.id, b]));
@@ -288,14 +288,17 @@ export async function saveBlogServerAsync(blog: BlogPost): Promise<boolean> {
 /**
  * Asynchronous helper to find blog by slug or ID with DynamoDB support.
  */
-export async function getBlogBySlugServerAsync(slug: string): Promise<BlogPost | undefined> {
+export async function getBlogBySlugServerAsync(
+  slug: string,
+  options?: { bypassCache?: boolean }
+): Promise<BlogPost | undefined> {
   if (!slug) return undefined;
   const decoded = decodeURIComponent(slug).toLowerCase().trim();
 
-  // 1. Direct query to DynamoDB for full post with content (O(1) GetItem, gets complete article content)
+  // 1. Direct query to DynamoDB for full post with content (O(1) GetItem via slug->id map)
   if (isDynamoDBConfigured()) {
     try {
-      const fromDb = await getBlogByIdOrSlugFromDynamoDB(decoded);
+      const fromDb = await getBlogByIdOrSlugFromDynamoDB(decoded, options);
       if (fromDb) {
         // If content is empty/missing, merge from local fallback blogs.json
         if (!fromDb.content || !fromDb.content.trim()) {
@@ -626,10 +629,12 @@ export async function incrementBlogViewsAsync(idOrSlug: string): Promise<BlogPos
 
   if (isDynamoDBConfigured()) {
     try {
-      // Resolve actual primary key id if slug was passed
-      const fromDb = await getBlogByIdOrSlugFromDynamoDB(idOrSlug);
-      if (fromDb && fromDb.id) {
-        targetId = fromDb.id;
+      // Only lookup primary key id in DynamoDB if not already known from local/cached list
+      if (index === -1) {
+        const fromDb = await getBlogByIdOrSlugFromDynamoDB(idOrSlug);
+        if (fromDb && fromDb.id) {
+          targetId = fromDb.id;
+        }
       }
       newViews = await incrementBlogViewsInDynamoDB(targetId);
     } catch (e) {
@@ -668,9 +673,11 @@ export async function incrementBlogLikesAsync(idOrSlug: string): Promise<BlogPos
 
   if (isDynamoDBConfigured()) {
     try {
-      const fromDb = await getBlogByIdOrSlugFromDynamoDB(idOrSlug);
-      if (fromDb && fromDb.id) {
-        targetId = fromDb.id;
+      if (index === -1) {
+        const fromDb = await getBlogByIdOrSlugFromDynamoDB(idOrSlug);
+        if (fromDb && fromDb.id) {
+          targetId = fromDb.id;
+        }
       }
       newLikes = await incrementBlogLikesInDynamoDB(targetId);
     } catch (e) {
@@ -709,9 +716,11 @@ export async function decrementBlogLikesAsync(idOrSlug: string): Promise<BlogPos
 
   if (isDynamoDBConfigured()) {
     try {
-      const fromDb = await getBlogByIdOrSlugFromDynamoDB(idOrSlug);
-      if (fromDb && fromDb.id) {
-        targetId = fromDb.id;
+      if (index === -1) {
+        const fromDb = await getBlogByIdOrSlugFromDynamoDB(idOrSlug);
+        if (fromDb && fromDb.id) {
+          targetId = fromDb.id;
+        }
       }
       newLikes = await decrementBlogLikesInDynamoDB(targetId);
     } catch (e) {

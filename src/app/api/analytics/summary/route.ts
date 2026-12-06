@@ -15,8 +15,9 @@ export async function GET(request: Request) {
 
     const yearParam = searchParams.get('year');
     const year = yearParam && /^\d{4}$/.test(yearParam) ? Number(yearParam) : undefined;
+    const bypassCache = searchParams.get('refresh') === 'true';
 
-    const summary = await getAnalyticsSummaryAsync(range, year);
+    const summary = await getAnalyticsSummaryAsync(range, year, bypassCache);
     return NextResponse.json(summary);
   } catch (err) {
     return NextResponse.json(

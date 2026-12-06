@@ -8,8 +8,7 @@ import {
 import { HomeClientView } from '@/components/HomeClientView';
 import { BlogPost } from '@/types/blog';
 
-export const dynamic = 'force-dynamic';
-export const revalidate = 0;
+export const revalidate = 60;
 
 function stripContent(b: BlogPost): BlogPost {
   if (!b) return b;
@@ -26,7 +25,7 @@ function stripContent(b: BlogPost): BlogPost {
 }
 
 export default async function HomePage() {
-  const allBlogs = await getBlogsServerAsync(true);
+  const allBlogs = await getBlogsServerAsync();
   const publishedBlogs = allBlogs.filter((b) => b.status === 'published');
 
   // Featured post: specifically selected featured story or latest published article

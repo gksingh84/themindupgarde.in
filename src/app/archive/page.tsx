@@ -9,8 +9,19 @@ export const metadata = {
   description: 'Chronological archive of all articles published on The Mind Upgrade.',
 };
 
+export const revalidate = 300;
+
 export default async function ArchivePage() {
-  const blogs = (await getBlogsServerAsync()).filter((b) => b.status === 'published');
+  const blogs = (await getBlogsServerAsync())
+    .filter((b) => b.status === 'published')
+    .map((b) => ({
+      ...b,
+      content: '',
+      coverImage:
+        b.coverImage && b.coverImage.startsWith('data:image')
+          ? `/api/blogs/${encodeURIComponent(b.id)}/cover`
+          : b.coverImage,
+    }));
 
   // Group blogs by Month & Year
   const grouped: Record<string, BlogPost[]> = {};

@@ -98,8 +98,17 @@ function CategoryDetailContent({
       // Fallback to initialBlogs
     }
 
-    // Refresh from live cloud database
-    fetch('/api/blogs')
+    // Only fetch from client if SSR list was empty or custom DynamoDB creds exist
+    const storedCreds = ClientStorage.getDynamoCreds();
+    if (!storedCreds && initialBlogs.length > 0) {
+      return;
+    }
+    const headers: Record<string, string> = {};
+    if (storedCreds) {
+      headers['x-dynamo-creds'] = JSON.stringify(storedCreds);
+    }
+
+    fetch('/api/blogs', { headers })
       .then((res) => (res.ok ? res.json() : null))
       .then((cloudBlogs) => {
         if (Array.isArray(cloudBlogs) && cloudBlogs.length > 0) {

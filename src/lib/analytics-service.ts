@@ -292,18 +292,19 @@ export type StatsRange = 'daily' | 'weekly' | 'monthly' | 'yearly';
 
 export async function getAnalyticsSummaryAsync(
   range: StatsRange = 'weekly',
-  selectedYearInput?: number
+  selectedYearInput?: number,
+  bypassCache = false
 ) {
   const { dateStr: todayStr } = getIstDateParts();
   const currentYear = Number(todayStr.slice(0, 4));
   const selectedYear = selectedYearInput || currentYear;
 
   const [dynamoDays, blogs, comments, subscribers, dynamoCampaigns] = await Promise.all([
-    isDynamoDBConfigured() ? getAllAnalyticsDaysFromDynamoDB() : Promise.resolve(null),
-    getBlogsServerAsync(),
-    getCommentsServerAsync(),
-    getSubscribersServerAsync(),
-    isDynamoDBConfigured() ? getAllEmailCampaignsFromDynamoDB() : Promise.resolve(null),
+    isDynamoDBConfigured() ? getAllAnalyticsDaysFromDynamoDB({ bypassCache }) : Promise.resolve(null),
+    getBlogsServerAsync(bypassCache),
+    getCommentsServerAsync(undefined, bypassCache),
+    getSubscribersServerAsync(bypassCache),
+    isDynamoDBConfigured() ? getAllEmailCampaignsFromDynamoDB({ bypassCache }) : Promise.resolve(null),
   ]);
 
   const rawDays: DailyAnalyticsRecord[] = dynamoDays !== null ? dynamoDays : readLocalAnalyticsDays();

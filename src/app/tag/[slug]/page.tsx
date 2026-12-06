@@ -1,9 +1,11 @@
 import React from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { getBlogsServer } from '@/lib/blog-service';
+import { getBlogsServerAsync } from '@/lib/blog-service';
 import { BlogCard } from '@/components/BlogCard';
 import { ArrowLeft, Tag as TagIcon, Compass } from 'lucide-react';
+
+export const revalidate = 300;
 
 export async function generateMetadata({
   params,
@@ -27,7 +29,7 @@ export default async function TagArchivePage({
   const { slug } = await params;
   const rawTag = decodeURIComponent(slug).toLowerCase().replace(/-/g, ' ');
 
-  const allBlogs = getBlogsServer().filter((b) => b.status === 'published');
+  const allBlogs = (await getBlogsServerAsync()).filter((b) => b.status === 'published');
   const taggedBlogs = allBlogs.filter((b) =>
     b.tags.some(
       (t) =>

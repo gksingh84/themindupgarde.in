@@ -8,8 +8,19 @@ export const metadata = {
   description: 'Explore curated articles in Personal Finance, Insurance, Psychology, Artificial Intelligence, and Practical Everyday Knowledge.',
 };
 
+export const revalidate = 300;
+
 export default async function CategoriesPage() {
-  const blogs = (await getBlogsServerAsync()).filter((b) => b.status === 'published');
+  const blogs = (await getBlogsServerAsync())
+    .filter((b) => b.status === 'published')
+    .map((b) => ({
+      ...b,
+      content: '',
+      coverImage:
+        b.coverImage && b.coverImage.startsWith('data:image')
+          ? `/api/blogs/${encodeURIComponent(b.id)}/cover`
+          : b.coverImage,
+    }));
 
   return <CategoriesIndexClientView categories={CATEGORIES} initialBlogs={blogs} />;
 }

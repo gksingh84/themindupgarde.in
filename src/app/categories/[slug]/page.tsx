@@ -4,6 +4,8 @@ import { CATEGORIES } from '@/data/categories';
 import { getBlogsServerAsync } from '@/lib/blog-service';
 import { CategoryDetailClientView } from '@/components/CategoryDetailClientView';
 
+export const revalidate = 300;
+
 export async function generateMetadata({
   params,
 }: {
@@ -39,7 +41,16 @@ export default async function CategoryDetailPage({
     notFound();
   }
 
-  const allBlogs = (await getBlogsServerAsync()).filter((b) => b.status === 'published');
+  const allBlogs = (await getBlogsServerAsync())
+    .filter((b) => b.status === 'published')
+    .map((b) => ({
+      ...b,
+      content: '',
+      coverImage:
+        b.coverImage && b.coverImage.startsWith('data:image')
+          ? `/api/blogs/${encodeURIComponent(b.id)}/cover`
+          : b.coverImage,
+    }));
 
   return (
     <CategoryDetailClientView

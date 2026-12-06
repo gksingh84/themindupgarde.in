@@ -268,7 +268,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
     }
   };
 
-  const fetchSummary = useCallback(async (targetRange: StatsRange, targetYear: number) => {
+  const fetchSummary = useCallback(async (targetRange: StatsRange, targetYear: number, forceRefresh = false) => {
     setLoading(true);
     try {
       const customCreds = ClientStorage.getDynamoCreds();
@@ -276,7 +276,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
       if (customCreds) headers['x-dynamo-creds'] = JSON.stringify(customCreds);
 
       const res = await fetch(
-        `/api/analytics/summary?range=${targetRange}&year=${targetYear}`,
+        `/api/analytics/summary?range=${targetRange}&year=${targetYear}${forceRefresh ? '&refresh=true' : ''}`,
         { headers, cache: 'no-store' }
       );
       if (res.ok) {
@@ -293,7 +293,10 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
   useEffect(() => {
     if (!isAuthenticated) return;
     fetchSummary(range, selectedYear);
-    const timer = setInterval(() => fetchSummary(range, selectedYear), 15000);
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchSummary(range, selectedYear);
+    }, 120000);
     return () => clearInterval(timer);
   }, [isAuthenticated, range, selectedYear, fetchSummary]);
 
@@ -478,7 +481,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
             <span className="hidden sm:inline">iPhone Exclude Link</span>
           </button>
           <button
-            onClick={() => fetchSummary(range, selectedYear)}
+            onClick={() => fetchSummary(range, selectedYear, true)}
             className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-indigo-600 border border-slate-200 dark:border-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             title="Refresh live analytics"
           >

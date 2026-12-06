@@ -15,8 +15,9 @@ export async function GET(request: Request) {
   const category = searchParams.get('category');
   const search = searchParams.get('search');
   const includeDrafts = searchParams.get('includeDrafts') === 'true';
+  const forceRefresh = includeDrafts || searchParams.get('refresh') === 'true';
 
-  let blogs = await getBlogsServerAsync(true);
+  let blogs = await getBlogsServerAsync(forceRefresh);
   blogs = blogs.filter((b) => isBlogItem(b));
 
   if (!includeDrafts) {
@@ -54,7 +55,20 @@ export async function GET(request: Request) {
     });
   }
 
-  return NextResponse.json(blogs);
+  return NextResponse.json(
+    blogs,
+    includeDrafts || forceRefresh
+      ? {
+          headers: {
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+          },
+        }
+      : {
+          headers: {
+            'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+          },
+        }
+  );
 }
 
 export async function POST(request: Request) {
@@ -104,6 +118,10 @@ export async function POST(request: Request) {
     await saveBlogServerAsync(created);
     try {
       revalidatePath('/');
+      revalidatePath('/categories');
+      revalidatePath('/archive');
+      revalidatePath('/bookmarks');
+      revalidatePath('/sitemap.xml');
       revalidatePath('/admin');
       revalidatePath(`/blog/${created.slug}`);
     } catch {}

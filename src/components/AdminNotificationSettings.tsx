@@ -50,13 +50,14 @@ export function AdminNotificationSettings() {
     } catch {}
   };
 
-  // Fetch settings & logs on mount, and start auto-polling logs every 8s
+  // Fetch settings & logs on mount, and poll visible tab every 30s
   useEffect(() => {
     fetchData();
 
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchLogsQuietly();
-    }, 8000);
+    }, 30000);
 
     return () => clearInterval(interval);
   }, []);

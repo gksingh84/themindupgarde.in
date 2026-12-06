@@ -1,14 +1,17 @@
-import React from 'react';
+import React, { cache } from 'react';
 import { getBlogsServerAsync, getBlogBySlugServerAsync } from '@/lib/blog-service';
 import { BlogPostClientView } from '@/components/BlogPostClientView';
 import { BlogPost } from '@/types/blog';
 
-export const dynamic = 'force-dynamic';
-export const revalidate = 0; // Always fetch latest DynamoDB formatting across all devices
+export const revalidate = 60; // Revalidate article pages every 60s (and on-demand via revalidatePath)
+
+const getCachedBlogBySlug = cache(async (slug: string) => {
+  return getBlogBySlugServerAsync(slug);
+});
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const post = await getBlogBySlugServerAsync(slug);
+  const post = await getCachedBlogBySlug(slug);
   if (!post) {
     return {
       title: 'Publication Library | The Mind Upgrade',
@@ -46,7 +49,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 
 export default async function BlogPostPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  let post = (await getBlogBySlugServerAsync(slug)) || null;
+  let post = (await getCachedBlogBySlug(slug)) || null;
 
   if (post && post.coverImage && post.coverImage.startsWith('data:')) {
     post = {

@@ -7,7 +7,18 @@ export const metadata = {
   description: 'Your privately saved articles and bookmarked reading list on The Mind Upgrade.',
 };
 
+export const revalidate = 300;
+
 export default async function BookmarksPage() {
-  const allBlogs = (await getBlogsServerAsync(true)).filter((b) => b.status === 'published');
+  const allBlogs = (await getBlogsServerAsync())
+    .filter((b) => b.status === 'published')
+    .map((b) => ({
+      ...b,
+      content: '',
+      coverImage:
+        b.coverImage && b.coverImage.startsWith('data:image')
+          ? `/api/blogs/${encodeURIComponent(b.id)}/cover`
+          : b.coverImage,
+    }));
   return <BookmarksClientView initialBlogs={allBlogs} />;
 }

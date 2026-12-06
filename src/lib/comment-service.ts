@@ -45,12 +45,12 @@ export function saveCommentsLocal(comments: Comment[]): void {
   }
 }
 
-export async function getCommentsServerAsync(postSlug?: string): Promise<Comment[]> {
+export async function getCommentsServerAsync(postSlug?: string, bypassCache = false): Promise<Comment[]> {
   let comments: Comment[] = [];
 
   if (isDynamoDBConfigured()) {
     try {
-      const dynamoComments = await getAllCommentsFromDynamoDB();
+      const dynamoComments = await getAllCommentsFromDynamoDB({ bypassCache });
       if (dynamoComments !== null) {
         // One-time migration: if DynamoDB has 0 comments and local file has some, seed them
         if (dynamoComments.length === 0) {

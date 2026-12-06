@@ -19,7 +19,9 @@ export async function GET(
   applyDynamoCredsHeader(request.headers.get('x-dynamo-creds'));
   const { id } = await params;
   const decodedId = decodeURIComponent(id);
-  const blog = await getBlogBySlugServerAsync(decodedId);
+  const { searchParams } = new URL(request.url);
+  const bypassCache = searchParams.has('t') || searchParams.get('fresh') === '1';
+  const blog = await getBlogBySlugServerAsync(decodedId, { bypassCache });
 
   if (!blog) {
     return NextResponse.json({ error: 'Blog not found' }, { status: 404 });
@@ -102,6 +104,10 @@ export async function PUT(
     await saveBlogServerAsync(updatedBlog);
     try {
       revalidatePath('/');
+      revalidatePath('/categories');
+      revalidatePath('/archive');
+      revalidatePath('/bookmarks');
+      revalidatePath('/sitemap.xml');
       revalidatePath('/admin');
       revalidatePath(`/blog/${updatedBlog.slug}`);
       revalidatePath(`/admin/edit/${updatedBlog.id}`);
@@ -121,6 +127,14 @@ export async function DELETE(
     const { id } = await params;
     const decodedId = decodeURIComponent(id);
     const success = await deleteBlogServer(decodedId);
+    try {
+      revalidatePath('/');
+      revalidatePath('/categories');
+      revalidatePath('/archive');
+      revalidatePath('/bookmarks');
+      revalidatePath('/sitemap.xml');
+      revalidatePath('/admin');
+    } catch {}
 
     return NextResponse.json({
       success,

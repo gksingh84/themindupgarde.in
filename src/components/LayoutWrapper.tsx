@@ -11,17 +11,21 @@ import initialBlogs from '@/data/blogs.json';
 export function LayoutWrapper({ children }: { children: React.ReactNode }) {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [posts, setPosts] = useState<BlogPost[]>(initialBlogs as BlogPost[]);
+  const [hasLoadedSearchPosts, setHasLoadedSearchPosts] = useState(false);
 
+  // Lazy-fetch live blogs only when the user opens the Search modal
   useEffect(() => {
+    if (!isSearchOpen || hasLoadedSearchPosts) return;
+    setHasLoadedSearchPosts(true);
     fetch('/api/blogs')
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data) && data.length > 0) {
           setPosts(data);
         }
       })
       .catch(() => {});
-  }, []);
+  }, [isSearchOpen, hasLoadedSearchPosts]);
 
   return (
     <>
