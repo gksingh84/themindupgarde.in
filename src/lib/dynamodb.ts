@@ -1737,3 +1737,84 @@ export async function saveAdminAuthToDynamoDB(config: {
     return false;
   }
 }
+
+export async function removeHomepageVisitsFromDynamoDB(): Promise<{
+  daysUpdated: number;
+  viewsRemoved: number;
+}> {
+  if (!isDynamoDBConfigured()) return { daysUpdated: 0, viewsRemoved: 0 };
+  let daysUpdated = 0;
+  let viewsRemoved = 0;
+  try {
+    const client = getDynamoDBClient();
+    const tableName = getDynamoTableName();
+    const days = await getAllAnalyticsDaysFromDynamoDB();
+    if (!days || days.length === 0) return { daysUpdated: 0, viewsRemoved: 0 };
+
+    for (const day of days) {
+      const homeViews = Number(day.pages?.['/'] || 0);
+      if (homeViews <= 0) continue;
+
+      const remainingViews = Math.max(0, Number(day.views || 0) - homeViews);
+      viewsRemoved += homeViews;
+      daysUpdated++;
+
+      const updatedPages = { ...(day.pages || {}) };
+      delete updatedPages['/'];
+      const updatedTitles = { ...(day.pageTitles || {}) };
+      delete updatedTitles['/'];
+
+      if (remainingViews === 0) {
+        // All recorded views on this day were homepage visits — reset day cleanly
+        await client.send(
+          new PutCommand({
+            TableName: tableName,
+            Item: {
+              id: day.id,
+              type: 'analytics_day',
+              date: day.date,
+              views: 0,
+              likes: day.likes || 0,
+              comments: day.comments || 0,
+              pages: updatedPages,
+              pageTitles: updatedTitles,
+              countries: {},
+              devices: {},
+              os: {},
+              browsers: {},
+              referrers: {},
+              hours: {},
+              categories: day.categories || {},
+              tags: day.tags || {},
+              updatedAt: new Date().toISOString(),
+            },
+          })
+        );
+      } else {
+        await client.send(
+          new UpdateCommand({
+            TableName: tableName,
+            Key: { id: day.id },
+            UpdateExpression:
+              'SET #views = :v, #pages = :p, #titles = :t, #updatedAt = :now',
+            ExpressionAttributeNames: {
+              '#views': 'views',
+              '#pages': 'pages',
+              '#titles': 'pageTitles',
+              '#updatedAt': 'updatedAt',
+            },
+            ExpressionAttributeValues: {
+              ':v': remainingViews,
+              ':p': updatedPages,
+              ':t': updatedTitles,
+              ':now': new Date().toISOString(),
+            },
+          })
+        );
+      }
+    }
+  } catch (error) {
+    console.warn('DynamoDB removeHomepageVisits notice:', error);
+  }
+  return { daysUpdated, viewsRemoved };
+}

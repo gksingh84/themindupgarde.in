@@ -13,6 +13,11 @@ function isLocalHostRequest(headers: Headers): boolean {
   );
 }
 
+function hasOwnerIgnoreCookie(headers: Headers): boolean {
+  const cookieHeader = headers.get('cookie') || '';
+  return cookieHeader.split(';').some((c) => c.trim().startsWith('tmu_ignore_analytics=1'));
+}
+
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -20,6 +25,9 @@ export async function POST(
   try {
     if (isLocalHostRequest(request.headers)) {
       return NextResponse.json({ success: true, skipped: 'localhost' });
+    }
+    if (hasOwnerIgnoreCookie(request.headers)) {
+      return NextResponse.json({ success: true, skipped: 'owner_excluded' });
     }
     const { id } = await params;
     const blog = await incrementBlogViewsAsync(id);

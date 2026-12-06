@@ -105,8 +105,8 @@ export const ClientStorage = {
     if (typeof window === 'undefined') return;
     if (auth) {
       localStorage.setItem(ADMIN_AUTH_KEY, 'true');
-      // Automatically exclude admin/developer browser from reader view & visit counts
-      localStorage.setItem('tmu_exclude_tracking', 'true');
+      // Automatically exclude admin/developer device (localStorage + 10-year cookie)
+      this.setTrackingExcluded(true);
     } else {
       localStorage.removeItem(ADMIN_AUTH_KEY);
     }
@@ -114,7 +114,11 @@ export const ClientStorage = {
   isTrackingExcluded(): boolean {
     if (typeof window === 'undefined') return false;
     try {
-      return localStorage.getItem('tmu_exclude_tracking') === 'true';
+      if (localStorage.getItem('tmu_exclude_tracking') === 'true') return true;
+      if (document.cookie.split(';').some((c) => c.trim().startsWith('tmu_ignore_analytics=1'))) {
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -124,8 +128,10 @@ export const ClientStorage = {
     try {
       if (excluded) {
         localStorage.setItem('tmu_exclude_tracking', 'true');
+        document.cookie = 'tmu_ignore_analytics=1; max-age=315360000; path=/; SameSite=Lax';
       } else {
         localStorage.setItem('tmu_exclude_tracking', 'false');
+        document.cookie = 'tmu_ignore_analytics=0; max-age=0; path=/; SameSite=Lax';
       }
     } catch {}
   },
@@ -145,6 +151,9 @@ export const ClientStorage = {
       const explicit = localStorage.getItem('tmu_exclude_tracking');
       if (explicit === 'false') return false;
       if (explicit === 'true') return true;
+      if (document.cookie.split(';').some((c) => c.trim().startsWith('tmu_ignore_analytics=1'))) {
+        return true;
+      }
     } catch {}
     if (this.isAdminAuthenticated()) return true;
     return false;

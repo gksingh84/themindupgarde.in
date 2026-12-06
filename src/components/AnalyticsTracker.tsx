@@ -80,11 +80,30 @@ export function AnalyticsTracker() {
 
   useEffect(() => {
     if (!pathname) return;
+
+    // Allow one-tap owner/iPhone device exclusion via ?notrack=1 or ?owner=1
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('notrack') === '1' || sp.get('owner') === '1') {
+        ClientStorage.setTrackingExcluded(true);
+        sp.delete('notrack');
+        sp.delete('owner');
+        const nextUrl = `${pathname}${sp.toString() ? `?${sp.toString()}` : ''}${window.location.hash || ''}`;
+        window.history.replaceState({}, '', nextUrl);
+        return;
+      }
+      if (pathname.startsWith('/admin') && ClientStorage.isAdminAuthenticated()) {
+        if (localStorage.getItem('tmu_exclude_tracking') === null) {
+          ClientStorage.setTrackingExcluded(true);
+        }
+      }
+    } catch {}
+
     if (pathname.startsWith('/admin') || pathname.startsWith('/api')) return;
     if (ClientStorage.shouldSkipAnalyticsTracking()) return;
 
     const now = Date.now();
-    // Guard against React StrictMode duplicate mount or instant double-fires within 4 seconds
+    // Guard against React StrictMode duplicate mount within 4 seconds
     if (
       lastTrackedRef.current &&
       lastTrackedRef.current.path === pathname &&
@@ -92,6 +111,19 @@ export function AnalyticsTracker() {
     ) {
       return;
     }
+
+    // Deduplicate page refreshes in the same browser session within 30 minutes
+    try {
+      const rawSession = sessionStorage.getItem('tmu_recent_views');
+      const recentMap: Record<string, number> = rawSession ? JSON.parse(rawSession) : {};
+      const lastPathTime = Number(recentMap[pathname] || 0);
+      if (lastPathTime && now - lastPathTime < 30 * 60 * 1000) {
+        return;
+      }
+      recentMap[pathname] = now;
+      sessionStorage.setItem('tmu_recent_views', JSON.stringify(recentMap));
+    } catch {}
+
     lastTrackedRef.current = { path: pathname, time: now };
 
     const timer = setTimeout(() => {

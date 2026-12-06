@@ -264,17 +264,30 @@ export function BlogPostClientView({
     setHasLiked(ClientStorage.isLiked(post.slug));
     setIsBookmarked(ClientStorage.isBookmarked(post.slug));
 
-    // Register view count on read (skip localhost / admin / developer browser)
+    // Register view count on read (skip localhost / admin / developer browser / refresh within 30 mins)
     if (!ClientStorage.shouldSkipAnalyticsTracking()) {
-      fetch(`/api/blogs/${post.id}/view`, { method: 'POST' })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data && typeof data.views === 'number') {
-            setViews(data.views);
-            setPost((prev) => (prev ? { ...prev, views: data.views } : prev));
-          }
-        })
-        .catch(() => {});
+      let shouldCountView = true;
+      try {
+        const key = `tmu_viewed_post_${post.id}`;
+        const lastViewed = Number(sessionStorage.getItem(key) || 0);
+        if (lastViewed && Date.now() - lastViewed < 30 * 60 * 1000) {
+          shouldCountView = false;
+        } else {
+          sessionStorage.setItem(key, String(Date.now()));
+        }
+      } catch {}
+
+      if (shouldCountView) {
+        fetch(`/api/blogs/${post.id}/view`, { method: 'POST' })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data) => {
+            if (data && typeof data.views === 'number') {
+              setViews(data.views);
+              setPost((prev) => (prev ? { ...prev, views: data.views } : prev));
+            }
+          })
+          .catch(() => {});
+      }
     }
 
     // Fetch comments

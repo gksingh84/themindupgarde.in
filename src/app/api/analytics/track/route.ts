@@ -17,10 +17,18 @@ function isLocalHostRequest(headers: Headers): boolean {
   );
 }
 
+function hasOwnerIgnoreCookie(headers: Headers): boolean {
+  const cookieHeader = headers.get('cookie') || '';
+  return cookieHeader.split(';').some((c) => c.trim().startsWith('tmu_ignore_analytics=1'));
+}
+
 export async function POST(request: Request) {
   try {
     if (isLocalHostRequest(request.headers)) {
       return NextResponse.json({ success: true, skipped: 'localhost' });
+    }
+    if (hasOwnerIgnoreCookie(request.headers)) {
+      return NextResponse.json({ success: true, skipped: 'owner_excluded' });
     }
     applyDynamoCredsHeader(request.headers.get('x-dynamo-creds'));
     const ua = request.headers.get('user-agent') || '';

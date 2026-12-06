@@ -8,6 +8,7 @@ import {
   getAllEmailCampaignsFromDynamoDB,
   getIstDateParts,
   recordPageViewAnalyticsInDynamoDB,
+  removeHomepageVisitsFromDynamoDB,
 } from '@/lib/dynamodb';
 import { getBlogsServerAsync } from '@/lib/blog-service';
 import { getCommentsServerAsync } from '@/lib/comment-service';
@@ -837,4 +838,37 @@ export async function getAnalyticsSummaryAsync(
     },
     recentComments: comments.slice(0, 10),
   };
+}
+
+export async function clearHomepageVisitsAsync(): Promise<{
+  daysUpdated: number;
+  viewsRemoved: number;
+}> {
+  if (isDynamoDBConfigured()) {
+    return await removeHomepageVisitsFromDynamoDB();
+  }
+
+  const days = readLocalAnalyticsDays();
+  let daysUpdated = 0;
+  let viewsRemoved = 0;
+  for (const day of days) {
+    const homeViews = Number(day.pages?.['/'] || 0);
+    if (homeViews <= 0) continue;
+    day.views = Math.max(0, Number(day.views || 0) - homeViews);
+    delete day.pages['/'];
+    if (day.pageTitles) delete day.pageTitles['/'];
+    if (day.views === 0) {
+      day.visitorIds = [];
+      day.countries = {};
+      day.devices = {};
+      day.os = {};
+      day.browsers = {};
+      day.referrers = {};
+      day.hours = {};
+    }
+    viewsRemoved += homeViews;
+    daysUpdated++;
+  }
+  if (daysUpdated > 0) writeLocalAnalyticsDays(days);
+  return { daysUpdated, viewsRemoved };
 }
