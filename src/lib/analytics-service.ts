@@ -87,7 +87,7 @@ export async function detectVisitorCountry(
 
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1400);
+      const timeout = setTimeout(() => controller.abort(), 700);
       const res = await fetch(`https://ipwho.is/${encodeURIComponent(rawIp)}`, {
         signal: controller.signal,
       });

@@ -15,7 +15,8 @@ export async function GET(request: Request) {
 
     const yearParam = searchParams.get('year');
     const year = yearParam && /^\d{4}$/.test(yearParam) ? Number(yearParam) : undefined;
-    const bypassCache = searchParams.get('refresh') === 'true';
+    // Admin stats dashboard should always reflect latest DynamoDB views/visitors across Lambda containers
+    const bypassCache = searchParams.get('cached') !== '1';
 
     const summary = await getAnalyticsSummaryAsync(range, year, bypassCache);
     return NextResponse.json(summary);

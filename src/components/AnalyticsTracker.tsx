@@ -6,18 +6,29 @@ import { ClientStorage } from '@/lib/client-storage';
 
 function getOrCreateVisitorId(): string {
   if (typeof window === 'undefined') return '';
+  const generateId = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+
   try {
     let vid = localStorage.getItem('tmu_visitor_id');
     if (!vid) {
-      vid =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-          : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+      vid = generateId();
       localStorage.setItem('tmu_visitor_id', vid);
     }
     return vid;
   } catch {
-    return '';
+    try {
+      let svid = sessionStorage.getItem('tmu_visitor_id');
+      if (!svid) {
+        svid = generateId();
+        sessionStorage.setItem('tmu_visitor_id', svid);
+      }
+      return svid;
+    } catch {
+      return generateId();
+    }
   }
 }
 
@@ -112,7 +123,7 @@ export function AnalyticsTracker() {
       return;
     }
 
-    // Deduplicate page refreshes in the same browser session within 30 minutes
+    // Check session deduplication BEFORE scheduling, but only record timestamp when tracking actually fires
     try {
       const rawSession = sessionStorage.getItem('tmu_recent_views');
       const recentMap: Record<string, number> = rawSession ? JSON.parse(rawSession) : {};
@@ -120,13 +131,31 @@ export function AnalyticsTracker() {
       if (lastPathTime && now - lastPathTime < 30 * 60 * 1000) {
         return;
       }
-      recentMap[pathname] = now;
-      sessionStorage.setItem('tmu_recent_views', JSON.stringify(recentMap));
     } catch {}
 
-    lastTrackedRef.current = { path: pathname, time: now };
-
     const timer = setTimeout(() => {
+      const firedAt = Date.now();
+      // Re-verify 4s StrictMode and 30-min session dedup right as we fire so cancelled timers never poison dedup
+      if (
+        lastTrackedRef.current &&
+        lastTrackedRef.current.path === pathname &&
+        firedAt - lastTrackedRef.current.time < 4000
+      ) {
+        return;
+      }
+      try {
+        const rawSession = sessionStorage.getItem('tmu_recent_views');
+        const recentMap: Record<string, number> = rawSession ? JSON.parse(rawSession) : {};
+        const lastPathTime = Number(recentMap[pathname] || 0);
+        if (lastPathTime && firedAt - lastPathTime < 30 * 60 * 1000) {
+          return;
+        }
+        recentMap[pathname] = firedAt;
+        sessionStorage.setItem('tmu_recent_views', JSON.stringify(recentMap));
+      } catch {}
+
+      lastTrackedRef.current = { path: pathname, time: firedAt };
+
       const visitorId = getOrCreateVisitorId();
       const { device, os, browser } = parseClientPlatform();
       const referrer = parseReferrerSource();
@@ -155,7 +184,7 @@ export function AnalyticsTracker() {
         body: payload,
         keepalive: true,
       }).catch(() => {});
-    }, 350);
+    }, 150);
 
     return () => clearTimeout(timer);
   }, [pathname]);

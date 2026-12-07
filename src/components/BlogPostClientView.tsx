@@ -138,7 +138,13 @@ export function BlogPostClientView({
                 if (!prev) return fresh;
                 const prevTs = prev.updatedAt ? Date.parse(prev.updatedAt) : 0;
                 const freshTs = fresh.updatedAt ? Date.parse(fresh.updatedAt) : 0;
-                if (freshTs >= prevTs && (fresh.content !== prev.content || fresh.title !== prev.title)) {
+                if (
+                  freshTs >= prevTs &&
+                  (fresh.content !== prev.content ||
+                    fresh.title !== prev.title ||
+                    fresh.views !== prev.views ||
+                    fresh.likes !== prev.likes)
+                ) {
                   return {
                     ...fresh,
                     coverImage: fresh.coverImage && fresh.coverImage.startsWith('data:')

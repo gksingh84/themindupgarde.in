@@ -953,7 +953,13 @@ export async function incrementBlogViewsInDynamoDB(id: string): Promise<number |
     const res = await client.send(command);
     const views = typeof res.Attributes?.views === 'number' ? res.Attributes.views : null;
     if (views !== null) {
-      getDynamoCache().singleBlog.delete(id);
+      const cache = getDynamoCache();
+      cache.singleBlog.delete(id);
+      cache.singleBlog.delete(id.toLowerCase());
+      if (cache.allBlogs) {
+        const match = cache.allBlogs.data.find((b) => b.id === id);
+        if (match) match.views = views;
+      }
     }
     return views;
   } catch (error) {
@@ -1692,15 +1698,70 @@ export async function recordPageViewAnalyticsInDynamoDB(event: {
       updateExpression += ' ADD #visitorIds :vset';
     }
 
-    await client.send(
-      new UpdateCommand({
-        TableName: getDynamoTableName(),
-        Key: { id },
-        UpdateExpression: updateExpression,
-        ExpressionAttributeNames: exprNames,
-        ExpressionAttributeValues: exprValues,
-      })
-    );
+    const tableName = getDynamoTableName();
+    try {
+      await client.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { id },
+          UpdateExpression: updateExpression,
+          ExpressionAttributeNames: exprNames,
+          ExpressionAttributeValues: exprValues,
+        })
+      );
+    } catch (updateErr) {
+      // Self-heal if day skeleton was missing or an older record lacked a map attribute / had non-Set visitorIds
+      analyticsSkeletonDates.delete(dateStr);
+      const existingRes = await client.send(
+        new GetCommand({ TableName: tableName, Key: { id } })
+      );
+      if (!existingRes.Item) {
+        await ensureDailyAnalyticsSkeleton(dateStr);
+      } else {
+        const raw = existingRes.Item as Record<string, any>;
+        const existingVisitors: string[] = Array.isArray(raw.visitorIds)
+          ? raw.visitorIds.map(String).filter(Boolean)
+          : raw.visitorIds instanceof Set
+            ? Array.from(raw.visitorIds).map(String).filter(Boolean)
+            : [];
+        const repairedItem: Record<string, any> = {
+          ...raw,
+          id,
+          type: 'analytics_day',
+          date: raw.date || dateStr,
+          views: Number(raw.views || 0),
+          likes: Number(raw.likes || 0),
+          comments: Number(raw.comments || 0),
+          pages: raw.pages && typeof raw.pages === 'object' ? raw.pages : {},
+          pageTitles: raw.pageTitles && typeof raw.pageTitles === 'object' ? raw.pageTitles : {},
+          countries: raw.countries && typeof raw.countries === 'object' ? raw.countries : {},
+          devices: raw.devices && typeof raw.devices === 'object' ? raw.devices : {},
+          os: raw.os && typeof raw.os === 'object' ? raw.os : {},
+          browsers: raw.browsers && typeof raw.browsers === 'object' ? raw.browsers : {},
+          referrers: raw.referrers && typeof raw.referrers === 'object' ? raw.referrers : {},
+          hours: raw.hours && typeof raw.hours === 'object' ? raw.hours : {},
+          categories: raw.categories && typeof raw.categories === 'object' ? raw.categories : {},
+          tags: raw.tags && typeof raw.tags === 'object' ? raw.tags : {},
+        };
+        if (existingVisitors.length > 0) {
+          repairedItem.visitorIds = new Set(existingVisitors);
+        } else {
+          delete repairedItem.visitorIds;
+        }
+        await client.send(new PutCommand({ TableName: tableName, Item: repairedItem }));
+      }
+      // Retry the atomic increment after repair
+      await client.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { id },
+          UpdateExpression: updateExpression,
+          ExpressionAttributeNames: exprNames,
+          ExpressionAttributeValues: exprValues,
+        })
+      );
+      void updateErr;
+    }
     invalidateDynamoAnalyticsCache();
 
     return true;

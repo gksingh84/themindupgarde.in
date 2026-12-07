@@ -4,7 +4,7 @@ import { getBlogBySlugServerAsync } from '@/lib/blog-service';
 import { detectVisitorCountry, trackPageViewAsync } from '@/lib/analytics-service';
 import { CATEGORIES } from '@/data/categories';
 
-const BOT_UA_REGEX = /bot|crawler|spider|slurp|mediapartners|facebookexternalhit|bingpreview|lighthouse|headlesschrome/i;
+const BOT_UA_REGEX = /\b(googlebot|bingbot|yandexbot|duckduckbot|baiduspider|slurp|mediapartners-google|facebookexternalhit|bingpreview|lighthouse|headlesschrome|prerender)\b|(?:google|bing|apple|ahrefs|semrush|mj12|dot|petal|bytespider|gptbot|claudebot|perplexitybot)(?:bot|crawler|spider)?|\b(crawler|spider)\b/i;
 
 function isLocalHostRequest(headers: Headers): boolean {
   const host = (headers.get('host') || '').toLowerCase();
