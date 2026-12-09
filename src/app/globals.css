@@ -338,11 +338,23 @@
   margin: 0.75rem 0 !important;
   font-size: 0.925rem;
   font-variant-numeric: tabular-nums;
-  overflow: hidden;
   border-radius: 0.75rem;
   border: 1px solid #cbd5e1 !important;
   background-color: #ffffff;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+.prose-editorial table {
+  overflow: hidden;
+}
+
+.ProseMirror table {
+  overflow: visible;
+}
+
+.prose-editorial table:has(colgroup > col[style*="width"]),
+.ProseMirror table:has(colgroup > col[style*="width"]) {
+  table-layout: fixed !important;
 }
 
 .dark .prose-editorial table,
@@ -355,6 +367,24 @@
 .prose-editorial table[style*="width"],
 .ProseMirror table[style*="width"] {
   max-width: none;
+}
+
+/* Keep corner cell radii matching the rounded outer table border without clipping resize handles */
+.ProseMirror table tr:first-child > th:first-child,
+.ProseMirror table tr:first-child > td:first-child {
+  border-top-left-radius: 0.7rem;
+}
+.ProseMirror table tr:first-child > th:last-child,
+.ProseMirror table tr:first-child > td:last-child {
+  border-top-right-radius: 0.7rem;
+}
+.ProseMirror table tr:last-child > th:first-child,
+.ProseMirror table tr:last-child > td:first-child {
+  border-bottom-left-radius: 0.7rem;
+}
+.ProseMirror table tr:last-child > th:last-child,
+.ProseMirror table tr:last-child > td:last-child {
+  border-bottom-right-radius: 0.7rem;
 }
 
 /* Override Tailwind .prose default thead/tbody/tr borders cleanly */
@@ -381,6 +411,8 @@
   box-sizing: border-box;
   position: relative;
   min-width: 2.5rem;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
 }
 
 .prose-editorial table tr:last-child > th,
@@ -510,6 +542,8 @@
 }
 
 /* Row Resizing Indicator */
+.ProseMirror tr.row-resize-hover > td,
+.ProseMirror tr.row-resize-hover > th,
 .ProseMirror td.row-resize-active,
 .ProseMirror th.row-resize-active {
   border-bottom: 2.5px solid #d97706 !important;

@@ -7,9 +7,21 @@ import LinkExtension from '@tiptap/extension-link';
 import { ResizableImage } from './ResizableImageExtension';
 import Underline from '@tiptap/extension-underline';
 import TextAlign from '@tiptap/extension-text-align';
-import { Table, TableRow, TableCell, TableHeader } from '@tiptap/extension-table';
-import { CellSelection, TableMap, selectedRect, cellAround, isInTable } from '@tiptap/pm/tables';
+import { Table, TableRow, TableCell, TableHeader, TableView, createColGroup } from '@tiptap/extension-table';
+import {
+  CellSelection,
+  TableMap,
+  selectedRect,
+  cellAround,
+  isInTable,
+  columnResizing,
+  columnResizingPluginKey,
+  tableEditing,
+} from '@tiptap/pm/tables';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
 import type { SelectionBookmark } from '@tiptap/pm/state';
+import type { Node as PMNode, DOMOutputSpec } from '@tiptap/pm/model';
+import type { EditorView } from '@tiptap/pm/view';
 import { Node, Extension, Mark, mergeAttributes } from '@tiptap/core';
 
 import {
@@ -278,8 +290,155 @@ const SpacingExtension = Extension.create({
   },
 });
 
-// Custom Table allowing explicit total table width / layout styles and border-line modes
-const CustomTable = Table.extend({
+// Seed baseline column widths from rendered DOM when user drags any column divider
+function seedMissingColWidthsAtCell(view: EditorView, cellPos: number) {
+  try {
+    const $cell = view.state.doc.resolve(cellPos);
+    const tableNode = $cell.node(-1);
+    const tableStart = $cell.start(-1);
+    if (!tableNode || tableNode.type.name !== 'table') return;
+
+    const map = TableMap.get(tableNode);
+    let anyMissing = false;
+    for (let c = 0; c < map.width; c++) {
+      const firstCellOffset = map.map[c];
+      const cell = tableNode.nodeAt(firstCellOffset);
+      if (!cell?.attrs?.colwidth) {
+        anyMissing = true;
+        break;
+      }
+    }
+    if (!anyMissing) return;
+
+    const tableDom = view.nodeDOM(tableStart - 1) as HTMLElement | null;
+    const actualTable = tableDom?.tagName === 'TABLE' ? tableDom : tableDom?.querySelector('table');
+    const colEls = actualTable?.querySelectorAll('colgroup > col');
+    const firstRowCells = actualTable?.querySelectorAll('tbody > tr:first-child > th, tbody > tr:first-child > td');
+
+    const measuredColWidths: number[] = [];
+    for (let c = 0; c < map.width; c++) {
+      const colW = colEls?.[c] ? Math.round((colEls[c] as HTMLElement).getBoundingClientRect().width) : 0;
+      const cellW = firstRowCells?.[c] ? Math.round((firstRowCells[c] as HTMLElement).getBoundingClientRect().width) : 0;
+      measuredColWidths.push(Math.max(45, colW || cellW || 140));
+    }
+
+    let tr = view.state.tr;
+    const seen = new Set<number>();
+    for (let r = 0; r < map.height; r++) {
+      for (let c = 0; c < map.width; c++) {
+        const cellOffset = map.map[r * map.width + c];
+        if (seen.has(cellOffset)) continue;
+        seen.add(cellOffset);
+        const cellNode = tableNode.nodeAt(cellOffset);
+        if (!cellNode) continue;
+        const colspan = cellNode.attrs.colspan || 1;
+        const existing = cellNode.attrs.colwidth as number[] | null;
+        const nextColwidth: number[] = [];
+        let changed = false;
+        for (let j = 0; j < colspan; j++) {
+          const cur = existing && existing[j] ? existing[j] : 0;
+          if (cur > 0) {
+            nextColwidth.push(cur);
+          } else {
+            nextColwidth.push(measuredColWidths[c + j] || 140);
+            changed = true;
+          }
+        }
+        if (changed) {
+          tr = tr.setNodeMarkup(tableStart + cellOffset, undefined, {
+            ...cellNode.attrs,
+            colwidth: nextColwidth,
+          });
+        }
+      }
+    }
+    if (tr.docChanged) {
+      view.dispatch(tr);
+    }
+  } catch {}
+}
+
+// Custom TableView that keeps data-borders, table-layout: fixed, and colgroup widths live in the editor
+class EditorialTableView extends TableView {
+  constructor(node: PMNode, cellMinWidth: number, view: EditorView) {
+    super(node, cellMinWidth, view);
+    this.table.classList.add('editorial-table');
+    this.syncTableAttributes(node);
+  }
+
+  syncTableAttributes(node: PMNode) {
+    const borderStyle = String(node.attrs.borderStyle || 'all');
+    this.table.setAttribute('data-borders', borderStyle);
+
+    const row = node.firstChild;
+    let hasAnyColWidth = false;
+    let allColsHaveWidth = true;
+    let totalColWidth = 0;
+
+    if (row) {
+      for (let i = 0; i < row.childCount; i++) {
+        const cell = row.child(i);
+        const colspan = cell.attrs.colspan || 1;
+        const colwidth = cell.attrs.colwidth as number[] | null | undefined;
+        for (let j = 0; j < colspan; j++) {
+          const w = colwidth && colwidth[j] ? Number(colwidth[j]) : 0;
+          if (w > 0) {
+            hasAnyColWidth = true;
+            totalColWidth += w;
+          } else {
+            allColsHaveWidth = false;
+            totalColWidth += Math.max(this.cellMinWidth || 45, 100);
+          }
+        }
+      }
+    } else {
+      allColsHaveWidth = false;
+    }
+
+    if (allColsHaveWidth && hasAnyColWidth) {
+      this.table.style.tableLayout = 'fixed';
+      this.table.style.width = `${totalColWidth}px`;
+      this.table.style.minWidth = `${totalColWidth}px`;
+    } else if (hasAnyColWidth) {
+      this.table.style.tableLayout = 'fixed';
+      this.table.style.width = '100%';
+      this.table.style.minWidth = `${totalColWidth}px`;
+    } else {
+      this.table.style.tableLayout = '';
+      this.table.style.width = '100%';
+      this.table.style.minWidth = '';
+    }
+  }
+
+  update(node: PMNode) {
+    const ok = super.update(node);
+    if (!ok) return false;
+    this.syncTableAttributes(node);
+    return true;
+  }
+}
+
+interface CustomTableOptions {
+  HTMLAttributes: Record<string, unknown>;
+  resizable: boolean;
+  renderWrapper: boolean;
+  handleWidth: number;
+  cellMinWidth: number;
+  View: typeof TableView | null;
+  lastColumnResizable: boolean;
+  allowTableNodeSelection: boolean;
+  shouldDragSelectCells?: () => boolean;
+}
+
+// Custom Table allowing explicit table layout styles, border modes, smooth mouse text selection, & live column resize
+const CustomTable = Table.extend<CustomTableOptions>({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      shouldDragSelectCells: () => false,
+    } as CustomTableOptions;
+  },
+
   addAttributes() {
     return {
       ...this.parent?.(),
@@ -302,6 +461,83 @@ const CustomTable = Table.extend({
         },
       },
     };
+  },
+
+  renderHTML({ node, HTMLAttributes }) {
+    const { colgroup, tableWidth, tableMinWidth } = createColGroup(node, this.options.cellMinWidth);
+    const userStyle = typeof HTMLAttributes.style === 'string' ? HTMLAttributes.style : '';
+    const computedStyle = userStyle
+      ? userStyle
+      : tableWidth
+        ? `table-layout: fixed; width: ${tableWidth}`
+        : tableMinWidth
+          ? `min-width: ${tableMinWidth}`
+          : '';
+
+    const table: DOMOutputSpec = [
+      'table',
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, computedStyle ? { style: computedStyle } : {}),
+      colgroup,
+      ['tbody', 0],
+    ];
+    return (this.options.renderWrapper ? ['div', { class: 'tableWrapper' }, table] : table) as DOMOutputSpec;
+  },
+
+  addProseMirrorPlugins() {
+    const resizePlugins =
+      this.options.resizable && this.editor.isEditable
+        ? [
+            columnResizing({
+              handleWidth: this.options.handleWidth,
+              cellMinWidth: this.options.cellMinWidth,
+              defaultCellMinWidth: 120,
+              View: this.options.View ?? undefined,
+              lastColumnResizable: this.options.lastColumnResizable,
+            }),
+          ]
+        : [];
+
+    // Seed sibling column widths cleanly just before prosemirror-tables starts dragging a column divider
+    const seedColWidthsPlugin = new Plugin({
+      key: new PluginKey('seedColWidthsBeforeResize'),
+      props: {
+        handleDOMEvents: {
+          mousedown: (view) => {
+            const resizeState = columnResizingPluginKey.getState(view.state);
+            if (resizeState && resizeState.activeHandle > -1 && !resizeState.dragging) {
+              seedMissingColWidthsAtCell(view, resizeState.activeHandle);
+            }
+            return false;
+          },
+        },
+      },
+    });
+
+    // Only intercept mouse drag for multi-cell orange selection when Shift, Alt, or Multi-Select is active.
+    // Otherwise let normal left-click & drag select text smoothly without needing Ctrl!
+    const baseEditingPlugin = tableEditing({
+      allowTableNodeSelection: this.options.allowTableNodeSelection,
+    });
+    const origEditingMouseDown = baseEditingPlugin.spec.props?.handleDOMEvents?.mousedown;
+    const shouldDragSelectCells = this.options.shouldDragSelectCells;
+
+    const textFriendlyEditingPlugin = new Plugin({
+      ...baseEditingPlugin.spec,
+      props: {
+        ...baseEditingPlugin.spec.props,
+        handleDOMEvents: {
+          ...baseEditingPlugin.spec.props?.handleDOMEvents,
+          mousedown: (view, event) => {
+            if (event.shiftKey || event.altKey || shouldDragSelectCells?.()) {
+              return origEditingMouseDown ? origEditingMouseDown.call(baseEditingPlugin, view, event) : false;
+            }
+            return false;
+          },
+        },
+      },
+    });
+
+    return [seedColWidthsPlugin, ...resizePlugins, textFriendlyEditingPlugin];
   },
 });
 
@@ -557,6 +793,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
   const [customRowHeightInput, setCustomRowHeightInput] = useState('44');
   const [customColWidthInput, setCustomColWidthInput] = useState('180');
   const [applyRowToAll, setApplyRowToAll] = useState(false);
+  const [resizeBadge, setResizeBadge] = useState<{ label: string; x: number; y: number } | null>(null);
   const [multiSelectTableMode, setMultiSelectTableMode] = useState(false);
   const multiSelectTableModeRef = React.useRef(false);
   const multiSelectAnchorPosRef = React.useRef<number | null>(null);
@@ -595,6 +832,11 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       SpacingExtension,
       CustomTable.configure({
         resizable: true,
+        handleWidth: 8,
+        cellMinWidth: 45,
+        lastColumnResizable: true,
+        View: EditorialTableView,
+        shouldDragSelectCells: () => multiSelectTableModeRef.current,
         HTMLAttributes: {
           class: 'editorial-table',
         },
@@ -1186,18 +1428,101 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
     return null;
   };
 
-  const applyRowHeight = (heightPx: number, applyToAll = false) => {
+  const computeRowPaddingY = (h: number) => {
+    if (h <= 34) return 2;
+    if (h <= 46) return 5;
+    return Math.min(20, Math.round((h - 24) / 3));
+  };
+
+  const syncRowHeightInputFromSelection = () => {
     if (!editor) return;
-    const h = Math.max(24, Math.min(300, Math.round(heightPx)));
-    const paddingY = Math.max(2, Math.min(24, Math.round((h - 22) / 3)));
-    const heightStyle = `height: ${h}px; padding-top: ${paddingY}px; padding-bottom: ${paddingY}px;`;
-    const heightStrips = [/(min-)?height\s*:\s*[^;]+;?/gi, /padding-(top|bottom)\s*:\s*[^;]+;?/gi];
+    try {
+      const state = resolveTableState() || editor.view.state;
+      if (!isInTable(state)) return;
+      const rect = selectedRect(state);
+      const cellOffset = rect.map.map[rect.top * rect.map.width + rect.left];
+      const cellDom = editor.view.nodeDOM(rect.tableStart + cellOffset) as HTMLElement | null;
+      const trEl = cellDom?.closest('tr');
+      if (trEl) {
+        const h = Math.max(24, Math.round(trEl.getBoundingClientRect().height));
+        setCustomRowHeightInput(String(h));
+      }
+    } catch {}
+  };
+
+  const syncColWidthInputFromSelection = () => {
+    if (!editor) return;
+    try {
+      const state = resolveTableState() || editor.view.state;
+      if (!isInTable(state)) return;
+      const rect = selectedRect(state);
+      const cellOffset = rect.map.map[rect.top * rect.map.width + rect.left];
+      const cellNode = state.doc.nodeAt(rect.tableStart + cellOffset);
+      const attrW = Array.isArray(cellNode?.attrs?.colwidth) ? Number(cellNode.attrs.colwidth[0]) : 0;
+      if (attrW > 0) {
+        setCustomColWidthInput(String(Math.round(attrW)));
+        return;
+      }
+      const cellDom = editor.view.nodeDOM(rect.tableStart + cellOffset) as HTMLElement | null;
+      if (cellDom) {
+        setCustomColWidthInput(String(Math.max(45, Math.round(cellDom.getBoundingClientRect().width))));
+      }
+    } catch {}
+  };
+
+  const applyRowHeight = (
+    heightPx: number,
+    applyToAll = false,
+    explicitTarget?: { tableStart: number; rowIndex: number }
+  ) => {
+    if (!editor) return;
+    const isAuto = heightPx <= 0;
+    const h = isAuto ? 0 : Math.max(24, Math.min(400, Math.round(heightPx)));
+    const paddingY = isAuto ? 0 : computeRowPaddingY(h);
+    const heightStyle = isAuto
+      ? ''
+      : `height: ${h}px; padding-top: ${paddingY}px; padding-bottom: ${paddingY}px;`;
+    const heightStrips = [/(min-|max-)?height\s*:\s*[^;]+;?/gi, /padding-(top|bottom)\s*:\s*[^;]+;?/gi];
 
     const state = resolveTableState() || editor.view.state;
     const { dispatch } = editor.view;
-    const { selection } = state;
-    const bookmark = selection.getBookmark();
+    const bookmark = state.selection.getBookmark();
     let tr = state.tr;
+
+    if (explicitTarget) {
+      const tableNode = state.doc.nodeAt(explicitTarget.tableStart - 1);
+      if (tableNode && tableNode.type.name === 'table') {
+        const startRow = applyToAll ? 0 : explicitTarget.rowIndex;
+        const endRow = applyToAll ? tableNode.childCount - 1 : explicitTarget.rowIndex;
+
+        let curRowPos = explicitTarget.tableStart;
+        for (let r = 0; r < tableNode.childCount; r++) {
+          const rowNode = tableNode.child(r);
+          if (r >= startRow && r <= endRow) {
+            tr = tr.setNodeMarkup(curRowPos, undefined, {
+              ...rowNode.attrs,
+              style: isAuto ? null : `height: ${h}px;`,
+            });
+            let curCellPos = curRowPos + 1;
+            for (let c = 0; c < rowNode.childCount; c++) {
+              const cellNode = rowNode.child(c);
+              const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), heightStrips, heightStyle);
+              tr = tr.setNodeMarkup(curCellPos, undefined, {
+                ...cellNode.attrs,
+                style: newStyle || null,
+              });
+              curCellPos += cellNode.nodeSize;
+            }
+          }
+          curRowPos += rowNode.nodeSize;
+        }
+        try {
+          tr.setSelection(bookmark.resolve(tr.doc));
+        } catch {}
+        dispatch(tr);
+        return;
+      }
+    }
 
     if (isInTable(state)) {
       const rect = selectedRect(state);
@@ -1210,7 +1535,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         if (r >= startRow && r <= endRow) {
           tr = tr.setNodeMarkup(curRowPos, undefined, {
             ...rowNode.attrs,
-            style: `height: ${h}px;`,
+            style: isAuto ? null : `height: ${h}px;`,
           });
           let curCellPos = curRowPos + 1;
           for (let c = 0; c < rowNode.childCount; c++) {
@@ -1218,7 +1543,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), heightStrips, heightStyle);
             tr = tr.setNodeMarkup(curCellPos, undefined, {
               ...cellNode.attrs,
-              style: newStyle,
+              style: newStyle || null,
             });
             curCellPos += cellNode.nodeSize;
           }
@@ -1233,7 +1558,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       return;
     }
 
-    editor.chain().focus().setCellAttribute('style', heightStyle).run();
+    editor.chain().focus().setCellAttribute('style', heightStyle || null).run();
   };
 
   const applyColWidth = (widthPx: number) => {
@@ -1243,7 +1568,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
 
     const { dispatch } = editor.view;
     const bookmark = state.selection.getBookmark();
-    const w = widthPx > 0 ? Math.max(40, Math.min(800, Math.round(widthPx))) : 0;
+    const w = widthPx > 0 ? Math.max(45, Math.min(800, Math.round(widthPx))) : 0;
     const widthStrips = [/(min-|max-)?width\s*:\s*[^;]+;?/gi];
     const tableStrips = [/(min-)?width\s*:\s*[^;]+;?/gi, /table-layout\s*:\s*[^;]+;?/gi];
 
@@ -1251,16 +1576,17 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
     const tableNodePos = rect.tableStart - 1;
     let tr = state.tr;
 
-    // Measure current DOM column widths so unresized columns keep realistic pixel widths
+    // Measure current DOM column widths so unresized columns keep exact pixel widths
     const measuredColWidths: number[] = [];
     try {
       const tableDom = editor.view.nodeDOM(tableNodePos) as HTMLElement | null;
       const actualTable = tableDom?.tagName === 'TABLE' ? tableDom : tableDom?.querySelector('table');
-      const firstRowCells = actualTable?.querySelectorAll('tr:first-child > th, tr:first-child > td');
-      if (firstRowCells && firstRowCells.length > 0) {
-        firstRowCells.forEach((el) => {
-          measuredColWidths.push(Math.max(50, Math.round((el as HTMLElement).getBoundingClientRect().width)));
-        });
+      const colEls = actualTable?.querySelectorAll('colgroup > col');
+      const firstRowCells = actualTable?.querySelectorAll('tbody > tr:first-child > th, tbody > tr:first-child > td');
+      for (let c = 0; c < rect.map.width; c++) {
+        const colW = colEls?.[c] ? Math.round((colEls[c] as HTMLElement).getBoundingClientRect().width) : 0;
+        const cellW = firstRowCells?.[c] ? Math.round((firstRowCells[c] as HTMLElement).getBoundingClientRect().width) : 0;
+        measuredColWidths.push(Math.max(45, colW || cellW || 150));
       }
     } catch {}
 
@@ -1297,31 +1623,37 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
           const sampleAbsPos = rect.tableStart + rect.map.map[c];
           const sampleNode = tr.doc.nodeAt(sampleAbsPos);
           const existingW = Array.isArray(sampleNode?.attrs?.colwidth) ? Number(sampleNode.attrs.colwidth[0]) : 0;
-          colWidths[c] = existingW > 0 ? existingW : (measuredColWidths[c] || 160);
+          colWidths[c] = existingW > 0 ? existingW : (measuredColWidths[c] || 150);
         }
       }
 
+      // Write ONLY `colwidth` array (never inline min/max-width on td/th so border dragging stays smooth)
       const seen = new Set<number>();
       for (let r = 0; r < rect.map.height; r++) {
         for (let c = 0; c < rect.map.width; c++) {
-          const cellAbsPos = rect.tableStart + rect.map.map[r * rect.map.width + c];
+          const cellOffset = rect.map.map[r * rect.map.width + c];
+          const cellAbsPos = rect.tableStart + cellOffset;
           if (seen.has(cellAbsPos)) continue;
           seen.add(cellAbsPos);
           const cellNode = tr.doc.nodeAt(cellAbsPos);
           if (!cellNode) continue;
-          const colW = colWidths[c] || w;
-          const cellCss = `width: ${colW}px; min-width: ${colW}px; max-width: ${colW}px;`;
-          const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), widthStrips, cellCss);
+          const colspan = cellNode.attrs.colspan || 1;
+          const startCol = rect.map.colCount(cellOffset);
+          const colwidthArr: number[] = [];
+          for (let j = 0; j < colspan; j++) {
+            colwidthArr.push(colWidths[startCol + j] || w);
+          }
+          const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), widthStrips, '');
           tr = tr.setNodeMarkup(cellAbsPos, undefined, {
             ...cellNode.attrs,
-            colwidth: [colW],
-            style: newStyle,
+            colwidth: colwidthArr,
+            style: newStyle || null,
           });
         }
       }
 
       const totalTableWidth = colWidths.reduce((sum, cw) => sum + cw, 0);
-      const tableCss = `width: ${totalTableWidth}px; min-width: ${totalTableWidth}px; table-layout: fixed;`;
+      const tableCss = `table-layout: fixed; width: ${totalTableWidth}px; min-width: ${totalTableWidth}px;`;
       const nextTableStyle = mergeInlineCss(String(rect.table.attrs.style || ''), tableStrips, tableCss);
       tr = tr.setNodeMarkup(tableNodePos, undefined, {
         ...rect.table.attrs,
@@ -1526,98 +1858,194 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
     setShowColWidthMenu(false);
   };
 
-  // Interactive mouse drag handler for table row heights
+  // Interactive mouse drag handler for table row heights, column drag badge, & Multi-Select click/drag guard
   useEffect(() => {
     if (!editor || !editor.view || !editor.view.dom) return;
     const dom = editor.view.dom;
 
     let isDraggingRow = false;
     let targetRow: HTMLTableRowElement | null = null;
+    let targetTableStart: number | null = null;
+    let targetRowIndex = -1;
     let startY = 0;
     let startHeight = 0;
-    let activeCell: HTMLElement | null = null;
+    let hoveredRow: HTMLTableRowElement | null = null;
+    let downCoords: { x: number; y: number } | null = null;
+    let draggedColCellOffset: number | null = null;
 
-    const onMouseMove = (e: MouseEvent) => {
+    const clearRowHover = () => {
+      if (hoveredRow) {
+        hoveredRow.classList.remove('row-resize-hover');
+        hoveredRow = null;
+      }
+      if (!isDraggingRow && dom.style.cursor === 'row-resize') {
+        dom.style.cursor = '';
+      }
+    };
+
+    const resolveRowEdgeTarget = (e: MouseEvent): HTMLTableRowElement | null => {
+      const cell = (e.target as HTMLElement)?.closest('td, th') as HTMLElement | null;
+      if (!cell || !dom.contains(cell)) return null;
+
+      const rect = cell.getBoundingClientRect();
+      // Let vertical column-resize edge win near left/right borders
+      if (e.clientX - rect.left <= 9 || rect.right - e.clientX <= 9) return null;
+
+      // Bottom seam of current row
+      if (rect.bottom - e.clientY >= -4 && rect.bottom - e.clientY <= 4) {
+        return cell.closest('tr');
+      }
+      // Top seam of rows 1..N adjusts the row directly above
+      if (e.clientY - rect.top >= -3 && e.clientY - rect.top <= 3) {
+        const curTr = cell.closest('tr');
+        if (curTr && curTr.previousElementSibling?.tagName === 'TR') {
+          return curTr.previousElementSibling as HTMLTableRowElement;
+        }
+      }
+      return null;
+    };
+
+    const onDomMouseMove = (e: MouseEvent) => {
+      if (isDraggingRow) return;
+
+      // Check if ProseMirror columnResizing is currently active/dragging
+      const resizeState = columnResizingPluginKey.getState(editor.view.state);
+      if (resizeState && resizeState.activeHandle > -1) {
+        clearRowHover();
+        return;
+      }
+
+      const edgeRow = resolveRowEdgeTarget(e);
+      if (edgeRow) {
+        if (hoveredRow && hoveredRow !== edgeRow) {
+          hoveredRow.classList.remove('row-resize-hover');
+        }
+        hoveredRow = edgeRow;
+        hoveredRow.classList.add('row-resize-hover');
+        dom.style.cursor = 'row-resize';
+      } else {
+        clearRowHover();
+      }
+    };
+
+    const onWindowMouseMove = (e: MouseEvent) => {
       if (isDraggingRow && targetRow) {
         const deltaY = e.clientY - startY;
-        const newHeight = Math.max(26, Math.round(startHeight + deltaY));
+        const newHeight = Math.max(24, Math.min(400, Math.round(startHeight + deltaY)));
+        const padY = computeRowPaddingY(newHeight);
         targetRow.style.height = `${newHeight}px`;
         const cells = targetRow.querySelectorAll('th, td');
         cells.forEach((cell) => {
-          (cell as HTMLElement).style.height = `${newHeight}px`;
-          (cell as HTMLElement).style.minHeight = `${newHeight}px`;
+          const el = cell as HTMLElement;
+          el.style.height = `${newHeight}px`;
+          el.style.minHeight = '';
+          el.style.paddingTop = `${padY}px`;
+          el.style.paddingBottom = `${padY}px`;
         });
+        setResizeBadge({ label: `Height: ${newHeight}px`, x: e.clientX + 12, y: e.clientY - 28 });
         return;
       }
 
-      const target = (e.target as HTMLElement)?.closest('td, th') as HTMLElement | null;
-      if (!target || !dom.contains(target)) {
-        if (activeCell) {
-          activeCell.classList.remove('row-resize-active');
-          activeCell = null;
-        }
-        return;
-      }
-
-      const rect = target.getBoundingClientRect();
-      const isNearBottom = e.clientY >= rect.bottom - 6 && e.clientY <= rect.bottom + 2;
-
-      if (isNearBottom) {
-        dom.style.cursor = 'row-resize';
-        target.classList.add('row-resize-active');
-        activeCell = target;
-      } else {
-        if (!isDraggingRow) {
-          if (dom.style.cursor === 'row-resize') {
-            dom.style.cursor = '';
-          }
-          target.classList.remove('row-resize-active');
-          if (activeCell === target) activeCell = null;
+      // Live width readout while ProseMirror columnResizing drag is active
+      if (draggedColCellOffset !== null) {
+        const resizeState = columnResizingPluginKey.getState(editor.view.state);
+        if (resizeState?.dragging) {
+          try {
+            const cellDom = editor.view.nodeDOM(draggedColCellOffset) as HTMLElement | null;
+            const tableEl = cellDom?.closest('table');
+            if (cellDom && tableEl) {
+              const rect = cellDom.getBoundingClientRect();
+              setResizeBadge({
+                label: `Width: ${Math.max(45, Math.round(rect.width))}px`,
+                x: e.clientX + 12,
+                y: e.clientY - 28,
+              });
+            }
+          } catch {}
         }
       }
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      const target = (e.target as HTMLElement)?.closest('td, th') as HTMLElement | null;
-      if (!target || !dom.contains(target)) return;
-      const rect = target.getBoundingClientRect();
-      const isNearBottom = e.clientY >= rect.bottom - 6 && e.clientY <= rect.bottom + 2;
+      downCoords = { x: e.clientX, y: e.clientY };
 
-      if (isNearBottom) {
+      const resizeState = columnResizingPluginKey.getState(editor.view.state);
+      if (resizeState && resizeState.activeHandle > -1) {
+        draggedColCellOffset = resizeState.activeHandle;
+        return;
+      }
+
+      const edgeRow = resolveRowEdgeTarget(e);
+      if (edgeRow) {
         e.preventDefault();
         e.stopPropagation();
         isDraggingRow = true;
-        targetRow = target.closest('tr');
-        if (targetRow) {
-          startY = e.clientY;
-          startHeight = targetRow.getBoundingClientRect().height;
-          document.body.style.userSelect = 'none';
-          document.body.style.cursor = 'row-resize';
-        }
+        targetRow = edgeRow;
+        hoveredRow = edgeRow;
+        hoveredRow.classList.add('row-resize-hover');
+        startY = e.clientY;
+        startHeight = targetRow.getBoundingClientRect().height;
+        targetTableStart = null;
+        targetRowIndex = -1;
+
+        try {
+          const firstCell = targetRow.querySelector('td, th');
+          if (firstCell) {
+            const rawPos = editor.view.posAtDOM(firstCell, 0);
+            const $cell = cellAround(editor.state.doc.resolve(rawPos));
+            if ($cell) {
+              targetTableStart = $cell.start(-1);
+              const tbl = targetRow.closest('table');
+              targetRowIndex = tbl ? Array.from(tbl.rows).indexOf(targetRow) : -1;
+            }
+          }
+        } catch {}
+
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'row-resize';
+        setResizeBadge({
+          label: `Height: ${Math.round(startHeight)}px`,
+          x: e.clientX + 12,
+          y: e.clientY - 28,
+        });
       }
     };
 
     const onMouseUp = (e: MouseEvent) => {
+      if (draggedColCellOffset !== null) {
+        draggedColCellOffset = null;
+        setResizeBadge(null);
+      }
+
       if (isDraggingRow && targetRow) {
         const deltaY = e.clientY - startY;
-        const finalHeight = Math.max(26, Math.round(startHeight + deltaY));
+        const finalHeight = Math.max(24, Math.min(400, Math.round(startHeight + deltaY)));
+        const capturedTarget =
+          targetTableStart !== null && targetRowIndex >= 0
+            ? { tableStart: targetTableStart, rowIndex: targetRowIndex }
+            : undefined;
+
         isDraggingRow = false;
         document.body.style.userSelect = '';
         document.body.style.cursor = '';
-        dom.style.cursor = '';
-        if (activeCell) {
-          activeCell.classList.remove('row-resize-active');
-          activeCell = null;
-        }
+        clearRowHover();
+        setResizeBadge(null);
 
         setCustomRowHeightInput(String(finalHeight));
-        applyRowHeight(finalHeight, false);
+        applyRowHeight(finalHeight, false, capturedTarget);
         targetRow = null;
+        targetTableStart = null;
+        targetRowIndex = -1;
       }
     };
 
     const onCellTapOrShiftClick = (e: MouseEvent) => {
       if (!multiSelectTableModeRef.current && !e.shiftKey) return;
+      // If user dragged across multiple cells in Multi-Select mode, keep the dragged CellSelection
+      if (downCoords && Math.hypot(e.clientX - downCoords.x, e.clientY - downCoords.y) > 5) {
+        return;
+      }
+
       const clickedEl = (e.target as HTMLElement)?.closest('td, th') as HTMLElement | null;
       if (!clickedEl || !dom.contains(clickedEl)) return;
 
@@ -1664,22 +2092,26 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       }, 25);
     };
 
-    dom.addEventListener('mousemove', onMouseMove);
+    dom.addEventListener('mousemove', onDomMouseMove);
+    dom.addEventListener('mouseleave', clearRowHover);
     dom.addEventListener('mousedown', onMouseDown);
     dom.addEventListener('click', onCellTapOrShiftClick);
     dom.addEventListener('mouseup', onFormatPainterMouseUp);
     dom.addEventListener('touchend', onFormatPainterMouseUp);
+    window.addEventListener('mousemove', onWindowMouseMove);
     window.addEventListener('mouseup', onMouseUp);
 
     return () => {
-      dom.removeEventListener('mousemove', onMouseMove);
+      dom.removeEventListener('mousemove', onDomMouseMove);
+      dom.removeEventListener('mouseleave', clearRowHover);
       dom.removeEventListener('mousedown', onMouseDown);
       dom.removeEventListener('click', onCellTapOrShiftClick);
       dom.removeEventListener('mouseup', onFormatPainterMouseUp);
       dom.removeEventListener('touchend', onFormatPainterMouseUp);
+      window.removeEventListener('mousemove', onWindowMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [editor, applyRowToAll]);
+  }, [editor]);
 
   if (!editor) {
     return (
@@ -2626,7 +3058,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setMultiSelectTableMode((v) => !v)}
-                title="Tap Cell A then Cell B to select multiple rows & columns (Desktop: also Shift + Click)"
+                title="Drag mouse normally to select text. Click Multi-Select (or use Shift+Click / Alt+Drag) to select multiple cells"
                 className={`px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
                   multiSelectTableMode
                     ? 'bg-amberBrand text-navy-950 shadow-xs'
@@ -2868,12 +3300,13 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                   }}
                   onClick={() => {
                     recordSelection();
+                    syncRowHeightInputFromSelection();
                     setShowRowHeightMenu((p) => !p);
                     setShowColWidthMenu(false);
                     setShowCellBgMenu(false);
                     setShowBordersMenu(false);
                   }}
-                  title="Adjust Row Height Manually or with Presets"
+                  title="Adjust Row Height via slider, px input, or dragging row borders"
                   className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
                 >
                   <ArrowUpDown className="w-3 h-3 text-amberBrand" />
@@ -2883,15 +3316,28 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                 {showRowHeightMenu && (
                   <>
                     <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowRowHeightMenu(false)} />
-                    <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-60 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
+                    <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-64 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
                       <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
                         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                           Row Height (px)
                         </span>
-                        <span className="text-[10px] text-amberBrand font-semibold">Type or Drag</span>
+                        <span className="text-[10px] text-amberBrand font-semibold">Slide, Type or Drag</span>
                       </div>
 
-                      <div className="space-y-1.5">
+                      <div className="space-y-2">
+                        <input
+                          type="range"
+                          min="24"
+                          max="220"
+                          step="2"
+                          value={Math.max(24, Math.min(220, parseInt(customRowHeightInput, 10) || 44))}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            setCustomRowHeightInput(String(val));
+                            applyRowHeight(val, applyRowToAll);
+                          }}
+                          className="w-full accent-amber-500 cursor-pointer"
+                        />
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -2918,7 +3364,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                               }}
                               className="w-full px-2 py-1 text-xs text-center border border-slate-200 dark:border-navy-700 rounded bg-slate-50 dark:bg-navy-950 font-bold"
                               min="24"
-                              max="300"
+                              max="400"
                             />
                             <span className="absolute right-1.5 top-1 text-[10px] text-slate-400 pointer-events-none">px</span>
                           </div>
@@ -2926,7 +3372,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => {
-                              const next = Math.min(300, (parseInt(customRowHeightInput, 10) || 44) + 5);
+                              const next = Math.min(400, (parseInt(customRowHeightInput, 10) || 44) + 5);
                               setCustomRowHeightInput(String(next));
                               applyRowHeight(next, applyRowToAll);
                             }}
@@ -2961,6 +3407,18 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                       </div>
 
                       <div className="pt-1.5 border-t border-slate-100 dark:border-navy-800 space-y-0.5">
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setCustomRowHeightInput('44');
+                            applyRowHeight(0, applyRowToAll);
+                          }}
+                          className="w-full text-left px-2 py-1 rounded hover:bg-amber-50 dark:hover:bg-navy-800 cursor-pointer flex justify-between items-center text-xs"
+                        >
+                          <span>Auto (Fit Text)</span>
+                          <span className="text-[10px] text-slate-400 font-mono">auto</span>
+                        </button>
                         {[
                           { label: 'Compact', px: 28 },
                           { label: 'Standard', px: 44 },
@@ -2997,12 +3455,13 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                   }}
                   onClick={() => {
                     recordSelection();
+                    syncColWidthInputFromSelection();
                     setShowColWidthMenu((p) => !p);
                     setShowRowHeightMenu(false);
                     setShowCellBgMenu(false);
                     setShowBordersMenu(false);
                   }}
-                  title="Adjust Column Width Manually or with Presets"
+                  title="Adjust Column Width via slider, px input, or dragging column dividers"
                   className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
                 >
                   <ArrowLeftRight className="w-3 h-3 text-blue-600" />
@@ -3012,21 +3471,34 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                 {showColWidthMenu && (
                   <>
                     <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowColWidthMenu(false)} />
-                    <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-60 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
+                    <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-64 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
                       <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
                         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                           Column Width (px)
                         </span>
-                        <span className="text-[10px] text-blue-500 font-semibold">Type or Drag</span>
+                        <span className="text-[10px] text-blue-500 font-semibold">Slide, Type or Drag</span>
                       </div>
 
-                      <div className="space-y-1.5">
+                      <div className="space-y-2">
+                        <input
+                          type="range"
+                          min="50"
+                          max="520"
+                          step="5"
+                          value={Math.max(50, Math.min(520, parseInt(customColWidthInput, 10) || 180))}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            setCustomColWidthInput(String(val));
+                            applyColWidth(val);
+                          }}
+                          className="w-full accent-blue-600 cursor-pointer"
+                        />
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => {
-                              const next = Math.max(40, (parseInt(customColWidthInput, 10) || 160) - 10);
+                              const next = Math.max(45, (parseInt(customColWidthInput, 10) || 160) - 10);
                               setCustomColWidthInput(String(next));
                               applyColWidth(next);
                             }}
@@ -3046,7 +3518,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                                 }
                               }}
                               className="w-full px-2 py-1 text-xs text-center border border-slate-200 dark:border-navy-700 rounded bg-slate-50 dark:bg-navy-950 font-bold"
-                              min="40"
+                              min="45"
                               max="800"
                             />
                             <span className="absolute right-1.5 top-1 text-[10px] text-slate-400 pointer-events-none">px</span>
@@ -3068,7 +3540,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => {
                               const num = parseInt(customColWidthInput, 10);
-                              if (!isNaN(num) && num >= 40) {
+                              if (!isNaN(num) && num >= 45) {
                                 applyColWidth(num);
                               }
                             }}
@@ -3246,6 +3718,16 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       <div className={`flex-1 overflow-y-auto bg-white dark:bg-navy-900 text-slate-900 dark:text-slate-200 prose dark:prose-invert max-w-none focus:outline-none scrollbar-thin ${copiedFormat ? 'cursor-copy' : ''}`}>
         <EditorContent editor={editor} className="min-h-full" />
       </div>
+
+      {/* Live Drag Resize Size Indicator Pill */}
+      {resizeBadge && (
+        <div
+          className="fixed z-[100] pointer-events-none px-2 py-0.5 rounded-md bg-navy-950 text-amber-300 border border-amber-400/50 text-[11px] font-bold shadow-lg font-mono"
+          style={{ left: resizeBadge.x, top: resizeBadge.y }}
+        >
+          {resizeBadge.label}
+        </div>
+      )}
 
       {/* Image Insert Modal */}
       {showImageModal && (
