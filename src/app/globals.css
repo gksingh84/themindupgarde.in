@@ -342,17 +342,69 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
+.prose-editorial table[style*="width"],
+.ProseMirror table[style*="width"] {
+  max-width: none;
+}
+
 .prose-editorial th,
 .prose-editorial td,
 .ProseMirror th,
 .ProseMirror td {
-  padding: 0.65rem 0.9rem;
+  padding: 0.55rem 0.85rem;
   border: 1px solid rgba(115, 123, 133, 0.2);
   text-align: left;
   vertical-align: middle;
   box-sizing: border-box;
   position: relative;
   min-width: 2rem;
+}
+
+/* Remove Prose / Editorial paragraph vertical margins inside table cells so Row Height & padding shrink cleanly */
+.prose-editorial table td > p,
+.prose-editorial table th > p,
+.ProseMirror table td > p,
+.ProseMirror table th > p {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  line-height: 1.45;
+}
+
+/* Table Border / Line Modes (All | Horizontal | Outer | None) */
+.prose-editorial table[data-borders="none"],
+.ProseMirror table[data-borders="none"] {
+  border-color: transparent !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+}
+
+.prose-editorial table[data-borders="none"] th,
+.prose-editorial table[data-borders="none"] td,
+.ProseMirror table[data-borders="none"] th,
+.ProseMirror table[data-borders="none"] td {
+  border-color: transparent !important;
+}
+
+/* Faint hover guide only inside editor when table lines are removed */
+.ProseMirror table[data-borders="none"]:hover td,
+.ProseMirror table[data-borders="none"]:hover th {
+  border-color: rgba(115, 123, 133, 0.14) !important;
+  border-style: dashed !important;
+}
+
+.prose-editorial table[data-borders="horizontal"] th,
+.prose-editorial table[data-borders="horizontal"] td,
+.ProseMirror table[data-borders="horizontal"] th,
+.ProseMirror table[data-borders="horizontal"] td {
+  border-left-color: transparent !important;
+  border-right-color: transparent !important;
+}
+
+.prose-editorial table[data-borders="outer"] th,
+.prose-editorial table[data-borders="outer"] td,
+.ProseMirror table[data-borders="outer"] th,
+.ProseMirror table[data-borders="outer"] td {
+  border-color: transparent !important;
 }
 
 .prose-editorial th,

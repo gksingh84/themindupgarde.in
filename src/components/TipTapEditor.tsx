@@ -53,6 +53,8 @@ import {
   SquareDashed,
   Rows3,
   Columns3,
+  PaintRoller,
+  Grid2x2,
 } from 'lucide-react';
 
 // Custom TipTap Callout Node for editorial Tip, Warning, and Key Insight cards
@@ -273,6 +275,33 @@ const SpacingExtension = Extension.create({
         },
       },
     ];
+  },
+});
+
+// Custom Table allowing explicit total table width / layout styles and border-line modes
+const CustomTable = Table.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      style: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('style'),
+        renderHTML: (attributes) => {
+          if (!attributes.style) return {};
+          return { style: attributes.style };
+        },
+      },
+      borderStyle: {
+        default: 'all',
+        parseHTML: (element) => element.getAttribute('data-borders') || 'all',
+        renderHTML: (attributes) => {
+          if (!attributes.borderStyle || attributes.borderStyle === 'all') {
+            return { 'data-borders': 'all' };
+          }
+          return { 'data-borders': attributes.borderStyle };
+        },
+      },
+    };
   },
 });
 
@@ -524,12 +553,29 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
   const [showRowHeightMenu, setShowRowHeightMenu] = useState(false);
   const [showColWidthMenu, setShowColWidthMenu] = useState(false);
   const [showCellBgMenu, setShowCellBgMenu] = useState(false);
+  const [showBordersMenu, setShowBordersMenu] = useState(false);
   const [customRowHeightInput, setCustomRowHeightInput] = useState('44');
   const [customColWidthInput, setCustomColWidthInput] = useState('180');
   const [applyRowToAll, setApplyRowToAll] = useState(false);
   const [multiSelectTableMode, setMultiSelectTableMode] = useState(false);
   const multiSelectTableModeRef = React.useRef(false);
   const multiSelectAnchorPosRef = React.useRef<number | null>(null);
+
+  // Format Painter State
+  interface CopiedFormatSpec {
+    fontFamily: string | null;
+    fontSize: string | null;
+    bold: boolean;
+    italic: boolean;
+    underline: boolean;
+    strike: boolean;
+    textAlign: string | null;
+    lineHeight: string | null;
+    paragraphSpacing: string | null;
+    cellBackground: string | null;
+  }
+  const [copiedFormat, setCopiedFormat] = useState<CopiedFormatSpec | null>(null);
+  const copiedFormatRef = React.useRef<CopiedFormatSpec | null>(null);
 
   // Typography Controls State
   const [showFontMenu, setShowFontMenu] = useState(false);
@@ -547,7 +593,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       Callout,
       IndentExtension,
       SpacingExtension,
-      Table.configure({
+      CustomTable.configure({
         resizable: true,
         HTMLAttributes: {
           class: 'editorial-table',
@@ -989,14 +1035,137 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
     return cleaned ? `${cleaned} ${appendCss}`.trim() : appendCss.trim();
   };
 
+  useEffect(() => {
+    copiedFormatRef.current = copiedFormat;
+  }, [copiedFormat]);
+
+  const extractCellBgFromSelection = (): string | null => {
+    if (!editor) return null;
+    const { selection, doc } = editor.state;
+    const $cell = cellAround(selection.$from);
+    if (!$cell) return null;
+    const cellNode = doc.nodeAt($cell.pos);
+    const style = String(cellNode?.attrs?.style || '');
+    const m = style.match(/background(?:-color)?\s*:\s*([^;]+)/i);
+    return m ? m[1].trim() : null;
+  };
+
+  const toggleFormatPainter = () => {
+    if (!editor) return;
+    if (copiedFormat) {
+      setCopiedFormat(null);
+      return;
+    }
+
+    if (savedSelectionBookmarkRef.current) {
+      try {
+        const resolved = savedSelectionBookmarkRef.current.resolve(editor.state.doc);
+        editor.view.dispatch(editor.state.tr.setSelection(resolved));
+      } catch {}
+    }
+
+    const attrsFont = editor.getAttributes('fontFamily')?.fontFamily || null;
+    const attrsSize = editor.getAttributes('fontSize')?.fontSize || null;
+    let align: string | null = null;
+    let lh: string | null = null;
+    let ps: string | null = null;
+    for (const nt of ['paragraph', 'heading']) {
+      const a = editor.getAttributes(nt);
+      if (a?.textAlign && !align) align = a.textAlign;
+      if (a?.lineHeight && !lh) lh = a.lineHeight;
+      if (a?.paragraphSpacing && !ps) ps = a.paragraphSpacing;
+    }
+
+    const spec: CopiedFormatSpec = {
+      fontFamily: attrsFont,
+      fontSize: attrsSize,
+      bold: editor.isActive('bold'),
+      italic: editor.isActive('italic'),
+      underline: editor.isActive('underline'),
+      strike: editor.isActive('strike'),
+      textAlign: align,
+      lineHeight: lh,
+      paragraphSpacing: ps,
+      cellBackground: extractCellBgFromSelection(),
+    };
+    setCopiedFormat(spec);
+    savedSelectionBookmarkRef.current = null;
+  };
+
+  const applyFormatPainterSpec = (spec: CopiedFormatSpec) => {
+    if (!editor) return;
+    const { state } = editor;
+    const sel = state.selection;
+    const isCellSel = sel instanceof CellSelection;
+
+    let chain = editor.chain().focus();
+
+    if (!isCellSel && sel.empty) {
+      const { $from } = sel;
+      const start = $from.start();
+      const end = $from.end();
+      if (end > start) {
+        chain = chain.setTextSelection({ from: start, to: end });
+      }
+    }
+
+    chain = spec.fontFamily
+      ? chain.setMark('fontFamily', { fontFamily: spec.fontFamily })
+      : chain.unsetMark('fontFamily');
+    chain = spec.fontSize
+      ? chain.setMark('fontSize', { fontSize: spec.fontSize })
+      : chain.unsetMark('fontSize');
+    chain = spec.bold ? chain.setBold() : chain.unsetBold();
+    chain = spec.italic ? chain.setItalic() : chain.unsetItalic();
+    chain = spec.underline ? chain.setUnderline() : chain.unsetUnderline();
+    chain = spec.strike ? chain.setStrike() : chain.unsetStrike();
+
+    if (spec.textAlign) {
+      chain = chain.setTextAlign(spec.textAlign as 'left' | 'center' | 'right' | 'justify');
+    } else {
+      chain = chain.unsetTextAlign();
+    }
+
+    for (const nodeType of ['paragraph', 'heading', 'listItem', 'blockquote']) {
+      chain = chain.updateAttributes(nodeType, {
+        lineHeight: spec.lineHeight || null,
+        paragraphSpacing: spec.paragraphSpacing || null,
+      });
+    }
+
+    chain.run();
+
+    if (isInTable(editor.state) && spec.cellBackground !== undefined) {
+      applyCellBackground(spec.cellBackground);
+    }
+
+    setCopiedFormat(null);
+  };
+
+  const resolveTableState = () => {
+    if (!editor) return null;
+    if (isInTable(editor.state)) return editor.state;
+    const bookmark = savedSelectionBookmarkRef.current;
+    if (bookmark) {
+      try {
+        const resolved = bookmark.resolve(editor.state.doc);
+        const tr = editor.state.tr.setSelection(resolved);
+        editor.view.dispatch(tr);
+        if (isInTable(editor.view.state)) return editor.view.state;
+      } catch {}
+    }
+    return null;
+  };
+
   const applyRowHeight = (heightPx: number, applyToAll = false) => {
     if (!editor) return;
     const h = Math.max(24, Math.min(300, Math.round(heightPx)));
-    const paddingY = Math.max(3, Math.min(24, Math.round((h - 20) / 4)));
-    const heightStyle = `height: ${h}px; min-height: ${h}px; padding-top: ${paddingY}px; padding-bottom: ${paddingY}px;`;
+    const paddingY = Math.max(2, Math.min(24, Math.round((h - 22) / 3)));
+    const heightStyle = `height: ${h}px; padding-top: ${paddingY}px; padding-bottom: ${paddingY}px;`;
     const heightStrips = [/(min-)?height\s*:\s*[^;]+;?/gi, /padding-(top|bottom)\s*:\s*[^;]+;?/gi];
 
-    const { state, dispatch } = editor.view;
+    const state = resolveTableState() || editor.view.state;
+    const { dispatch } = editor.view;
     const { selection } = state;
     const bookmark = selection.getBookmark();
     let tr = state.tr;
@@ -1040,40 +1209,121 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
 
   const applyColWidth = (widthPx: number) => {
     if (!editor) return;
-    const { state, dispatch } = editor.view;
-    if (!isInTable(state)) return;
+    const state = resolveTableState();
+    if (!state) return;
 
+    const { dispatch } = editor.view;
     const bookmark = state.selection.getBookmark();
-    const w = widthPx > 0 ? Math.max(30, Math.min(800, Math.round(widthPx))) : 0;
-    const widthStyle = w > 0 ? `width: ${w}px; min-width: ${w}px;` : '';
-    const widthStrips = [/(min-)?width\s*:\s*[^;]+;?/gi];
+    const w = widthPx > 0 ? Math.max(40, Math.min(800, Math.round(widthPx))) : 0;
+    const widthStrips = [/(min-|max-)?width\s*:\s*[^;]+;?/gi];
+    const tableStrips = [/(min-)?width\s*:\s*[^;]+;?/gi, /table-layout\s*:\s*[^;]+;?/gi];
 
     const rect = selectedRect(state);
-    const seenPositions = new Set<number>();
+    const tableNodePos = rect.tableStart - 1;
     let tr = state.tr;
 
-    // Update all cells in all selected columns (rect.left .. rect.right - 1) across every row
-    for (let r = 0; r < rect.map.height; r++) {
-      for (let c = rect.left; c < rect.right; c++) {
-        const cellRelPos = rect.map.map[r * rect.map.width + c];
-        const cellAbsPos = rect.tableStart + cellRelPos;
-        if (seenPositions.has(cellAbsPos)) continue;
-        seenPositions.add(cellAbsPos);
-        const cellNode = tr.doc.nodeAt(cellAbsPos);
-        if (!cellNode) continue;
-        const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), widthStrips, widthStyle);
-        tr = tr.setNodeMarkup(cellAbsPos, undefined, {
-          ...cellNode.attrs,
-          colwidth: w > 0 ? [w] : null,
-          style: newStyle || null,
+    // Measure current DOM column widths so unresized columns keep realistic pixel widths
+    const measuredColWidths: number[] = [];
+    try {
+      const tableDom = editor.view.nodeDOM(tableNodePos) as HTMLElement | null;
+      const actualTable = tableDom?.tagName === 'TABLE' ? tableDom : tableDom?.querySelector('table');
+      const firstRowCells = actualTable?.querySelectorAll('tr:first-child > th, tr:first-child > td');
+      if (firstRowCells && firstRowCells.length > 0) {
+        firstRowCells.forEach((el) => {
+          measuredColWidths.push(Math.max(50, Math.round((el as HTMLElement).getBoundingClientRect().width)));
         });
       }
+    } catch {}
+
+    if (w <= 0) {
+      // Reset to Auto Equal Fit (100%)
+      const seen = new Set<number>();
+      for (let r = 0; r < rect.map.height; r++) {
+        for (let c = 0; c < rect.map.width; c++) {
+          const cellAbsPos = rect.tableStart + rect.map.map[r * rect.map.width + c];
+          if (seen.has(cellAbsPos)) continue;
+          seen.add(cellAbsPos);
+          const cellNode = tr.doc.nodeAt(cellAbsPos);
+          if (!cellNode) continue;
+          const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), widthStrips, '');
+          tr = tr.setNodeMarkup(cellAbsPos, undefined, {
+            ...cellNode.attrs,
+            colwidth: null,
+            style: newStyle || null,
+          });
+        }
+      }
+      const nextTableStyle = mergeInlineCss(String(rect.table.attrs.style || ''), tableStrips, '');
+      tr = tr.setNodeMarkup(tableNodePos, undefined, {
+        ...rect.table.attrs,
+        style: nextTableStyle || null,
+      });
+    } else {
+      // Determine target pixel width for every column 0..map.width-1
+      const colWidths: number[] = [];
+      for (let c = 0; c < rect.map.width; c++) {
+        if (c >= rect.left && c < rect.right) {
+          colWidths[c] = w;
+        } else {
+          const sampleAbsPos = rect.tableStart + rect.map.map[c];
+          const sampleNode = tr.doc.nodeAt(sampleAbsPos);
+          const existingW = Array.isArray(sampleNode?.attrs?.colwidth) ? Number(sampleNode.attrs.colwidth[0]) : 0;
+          colWidths[c] = existingW > 0 ? existingW : (measuredColWidths[c] || 160);
+        }
+      }
+
+      const seen = new Set<number>();
+      for (let r = 0; r < rect.map.height; r++) {
+        for (let c = 0; c < rect.map.width; c++) {
+          const cellAbsPos = rect.tableStart + rect.map.map[r * rect.map.width + c];
+          if (seen.has(cellAbsPos)) continue;
+          seen.add(cellAbsPos);
+          const cellNode = tr.doc.nodeAt(cellAbsPos);
+          if (!cellNode) continue;
+          const colW = colWidths[c] || w;
+          const cellCss = `width: ${colW}px; min-width: ${colW}px; max-width: ${colW}px;`;
+          const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), widthStrips, cellCss);
+          tr = tr.setNodeMarkup(cellAbsPos, undefined, {
+            ...cellNode.attrs,
+            colwidth: [colW],
+            style: newStyle,
+          });
+        }
+      }
+
+      const totalTableWidth = colWidths.reduce((sum, cw) => sum + cw, 0);
+      const tableCss = `width: ${totalTableWidth}px; min-width: ${totalTableWidth}px; table-layout: fixed;`;
+      const nextTableStyle = mergeInlineCss(String(rect.table.attrs.style || ''), tableStrips, tableCss);
+      tr = tr.setNodeMarkup(tableNodePos, undefined, {
+        ...rect.table.attrs,
+        style: nextTableStyle,
+      });
     }
 
     try {
       tr.setSelection(bookmark.resolve(tr.doc));
     } catch {}
     dispatch(tr);
+  };
+
+  const applyTableBorders = (borderMode: 'all' | 'horizontal' | 'outer' | 'none') => {
+    if (!editor) return;
+    const state = resolveTableState();
+    if (!state) return;
+
+    const { dispatch } = editor.view;
+    const bookmark = state.selection.getBookmark();
+    const rect = selectedRect(state);
+    const tableNodePos = rect.tableStart - 1;
+    let tr = state.tr.setNodeMarkup(tableNodePos, undefined, {
+      ...rect.table.attrs,
+      borderStyle: borderMode,
+    });
+    try {
+      tr.setSelection(bookmark.resolve(tr.doc));
+    } catch {}
+    dispatch(tr);
+    setShowBordersMenu(false);
   };
 
   const applyCellBackground = (bgColor: string | null) => {
@@ -1326,15 +1576,29 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       } catch {}
     };
 
+    const onFormatPainterMouseUp = () => {
+      if (!copiedFormatRef.current) return;
+      const spec = copiedFormatRef.current;
+      setTimeout(() => {
+        if (copiedFormatRef.current) {
+          applyFormatPainterSpec(spec);
+        }
+      }, 25);
+    };
+
     dom.addEventListener('mousemove', onMouseMove);
     dom.addEventListener('mousedown', onMouseDown);
     dom.addEventListener('click', onCellTapOrShiftClick);
+    dom.addEventListener('mouseup', onFormatPainterMouseUp);
+    dom.addEventListener('touchend', onFormatPainterMouseUp);
     window.addEventListener('mouseup', onMouseUp);
 
     return () => {
       dom.removeEventListener('mousemove', onMouseMove);
       dom.removeEventListener('mousedown', onMouseDown);
       dom.removeEventListener('click', onCellTapOrShiftClick);
+      dom.removeEventListener('mouseup', onFormatPainterMouseUp);
+      dom.removeEventListener('touchend', onFormatPainterMouseUp);
       window.removeEventListener('mouseup', onMouseUp);
     };
   }, [editor, applyRowToAll]);
@@ -1521,6 +1785,29 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             </>
           )}
         </div>
+
+        {/* Format Painter (Copy Formatting) */}
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            recordSelection();
+          }}
+          onClick={toggleFormatPainter}
+          className={`px-2 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer touch-manipulation flex items-center gap-1 border ${
+            copiedFormat
+              ? 'bg-amberBrand text-navy-950 border-amber-500 shadow-xs'
+              : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-navy-700 hover:bg-slate-100 dark:hover:bg-navy-800'
+          }`}
+          title={
+            copiedFormat
+              ? 'Format Painter Active — tap or select text/cells to apply copied formatting (click again to cancel)'
+              : 'Format Painter — copy font, size, style, alignment, spacing & cell color to apply elsewhere'
+          }
+        >
+          <PaintRoller className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden lg:inline">{copiedFormat ? 'Painting…' : 'Format'}</span>
+        </button>
 
         <div className="w-px h-5 bg-slate-200 dark:bg-navy-800 mx-1" />
 
@@ -2453,9 +2740,16 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             <div className="relative">
               <button
                 type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  recordSelection();
+                }}
                 onClick={() => {
+                  recordSelection();
                   setShowRowHeightMenu((p) => !p);
                   setShowColWidthMenu(false);
+                  setShowCellBgMenu(false);
+                  setShowBordersMenu(false);
                 }}
                 title="Adjust Row Height Manually or with Presets (also drag row bottom borders directly)"
                 className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
@@ -2480,12 +2774,13 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             const next = Math.max(24, (parseInt(customRowHeightInput, 10) || 44) - 5);
                             setCustomRowHeightInput(String(next));
                             applyRowHeight(next, applyRowToAll);
                           }}
-                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs"
+                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
                           title="Decrease height by 5px"
                         >
                           -5
@@ -2509,25 +2804,27 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                         </div>
                         <button
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             const next = Math.min(300, (parseInt(customRowHeightInput, 10) || 44) + 5);
                             setCustomRowHeightInput(String(next));
                             applyRowHeight(next, applyRowToAll);
                           }}
-                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs"
+                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
                           title="Increase height by 5px"
                         >
                           +5
                         </button>
                         <button
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             const num = parseInt(customRowHeightInput, 10);
                             if (!isNaN(num) && num >= 20) {
                               applyRowHeight(num, applyRowToAll);
                             }
                           }}
-                          className="px-2.5 py-1 bg-amberBrand hover:bg-amber-600 text-navy-950 font-bold text-[11px] rounded shadow-xs"
+                          className="px-2.5 py-1 bg-amberBrand hover:bg-amber-600 text-navy-950 font-bold text-[11px] rounded shadow-xs cursor-pointer"
                         >
                           Set
                         </button>
@@ -2550,14 +2847,15 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                         Height Presets
                       </div>
                       {[
-                        { label: 'Compact', px: 32 },
+                        { label: 'Compact', px: 28 },
                         { label: 'Standard', px: 44 },
-                        { label: 'Spacious', px: 60 },
-                        { label: 'Tall', px: 80 },
+                        { label: 'Spacious', px: 64 },
+                        { label: 'Tall', px: 90 },
                       ].map((item) => (
                         <button
                           key={item.label}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             setCustomRowHeightInput(String(item.px));
                             applyRowHeight(item.px, applyRowToAll);
@@ -2613,9 +2911,16 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             <div className="relative">
               <button
                 type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  recordSelection();
+                }}
                 onClick={() => {
+                  recordSelection();
                   setShowColWidthMenu((p) => !p);
                   setShowRowHeightMenu(false);
+                  setShowCellBgMenu(false);
+                  setShowBordersMenu(false);
                 }}
                 title="Adjust Column Width Manually or with Presets (also drag column borders directly)"
                 className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
@@ -2640,12 +2945,13 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             const next = Math.max(40, (parseInt(customColWidthInput, 10) || 160) - 10);
                             setCustomColWidthInput(String(next));
                             applyColWidth(next);
                           }}
-                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs"
+                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
                           title="Decrease width by 10px"
                         >
                           -10
@@ -2669,25 +2975,27 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                         </div>
                         <button
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             const next = Math.min(800, (parseInt(customColWidthInput, 10) || 160) + 10);
                             setCustomColWidthInput(String(next));
                             applyColWidth(next);
                           }}
-                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs"
+                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
                           title="Increase width by 10px"
                         >
                           +10
                         </button>
                         <button
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             const num = parseInt(customColWidthInput, 10);
                             if (!isNaN(num) && num >= 40) {
                               applyColWidth(num);
                             }
                           }}
-                          className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] rounded shadow-xs"
+                          className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] rounded shadow-xs cursor-pointer"
                         >
                           Set
                         </button>
@@ -2701,6 +3009,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                       </div>
                       <button
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => {
                           setCustomColWidthInput('auto');
                           applyColWidth(0);
@@ -2719,6 +3028,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                         <button
                           key={item.label}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             setCustomColWidthInput(String(item.px));
                             applyColWidth(item.px);
@@ -2740,18 +3050,71 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             </div>
           </div>
 
-          {/* Structure / Merging */}
+          {/* Structure / Merging & Table Lines */}
           <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs">
+            {/* Table Borders / Lines Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  recordSelection();
+                }}
+                onClick={() => {
+                  recordSelection();
+                  setShowBordersMenu((p) => !p);
+                  setShowRowHeightMenu(false);
+                  setShowColWidthMenu(false);
+                  setShowCellBgMenu(false);
+                }}
+                title="Add or remove table border lines (Grid, Horizontal, Outer, None)"
+                className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
+              >
+                <Grid2x2 className="w-3 h-3 text-indigo-500" />
+                <span>Lines</span>
+                <ChevronDown className="w-3 h-3 opacity-60" />
+              </button>
+              {showBordersMenu && (
+                <>
+                  <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowBordersMenu(false)} />
+                  <div className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-52 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2 space-y-1 text-xs">
+                    <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 dark:border-navy-800">
+                      Table Border Lines
+                    </div>
+                    {[
+                      { id: 'all', label: 'All Lines (Grid)', desc: 'Full row & column gridlines' },
+                      { id: 'horizontal', label: 'Horizontal Lines Only', desc: 'Clean row dividers, no verticals' },
+                      { id: 'outer', label: 'Outer Border Only', desc: 'Frame only, no inner lines' },
+                      { id: 'none', label: 'No Lines (Borderless)', desc: 'Remove all border lines' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => applyTableBorders(opt.id as 'all' | 'horizontal' | 'outer' | 'none')}
+                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+                      >
+                        <div className="font-semibold text-slate-800 dark:text-slate-100">{opt.label}</div>
+                        <div className="text-[10px] text-slate-400">{opt.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => editor.chain().focus().toggleHeaderRow().run()}
               title="Toggle First Row as Header"
-              className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+              className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer border-l border-slate-200 dark:border-navy-800"
             >
               Header Row
             </button>
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => editor.chain().focus().toggleHeaderColumn().run()}
               title="Toggle First Column as Header"
               className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
@@ -2760,6 +3123,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             </button>
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => editor.chain().focus().mergeOrSplit().run()}
               title="Merge or Split Selected Cells"
               className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
@@ -2781,8 +3145,24 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         </div>
       )}
 
+      {copiedFormat && (
+        <div className="bg-amber-100 dark:bg-amber-950/70 border-b border-amber-300 dark:border-amber-800 px-3 py-1.5 flex items-center justify-between text-xs text-amber-950 dark:text-amber-200">
+          <div className="flex items-center gap-1.5 font-semibold">
+            <PaintRoller className="w-3.5 h-3.5 text-amberBrand shrink-0" />
+            <span>Format Painter active — tap or select any text or table cells to apply formatting</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCopiedFormat(null)}
+            className="px-2 py-0.5 rounded bg-white/80 dark:bg-navy-900 border border-amber-300 dark:border-amber-700 text-[11px] font-bold hover:bg-white cursor-pointer"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
       {/* Editor Content Box - ONLY THIS PART SCROLLS DOWN */}
-      <div className="flex-1 overflow-y-auto bg-white dark:bg-navy-900 text-slate-900 dark:text-slate-200 prose dark:prose-invert max-w-none focus:outline-none scrollbar-thin">
+      <div className={`flex-1 overflow-y-auto bg-white dark:bg-navy-900 text-slate-900 dark:text-slate-200 prose dark:prose-invert max-w-none focus:outline-none scrollbar-thin ${copiedFormat ? 'cursor-copy' : ''}`}>
         <EditorContent editor={editor} className="min-h-full" />
       </div>
 
