@@ -290,14 +290,27 @@ function formatRelativeTime(dateInput: string): string {
 
 export type StatsRange = 'daily' | 'weekly' | 'monthly' | 'yearly';
 
+function formatDateLabel(dateStr: string, includeYear = false): string {
+  const dt = new Date(`${dateStr}T00:00:00Z`);
+  return dt.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(includeYear ? { year: 'numeric' } : {}),
+    timeZone: 'UTC',
+  });
+}
+
 export async function getAnalyticsSummaryAsync(
   range: StatsRange = 'weekly',
   selectedYearInput?: number,
-  bypassCache = false
+  bypassCache = false,
+  periodOffsetInput: number = 0
 ) {
   const { dateStr: todayStr } = getIstDateParts();
   const currentYear = Number(todayStr.slice(0, 4));
+  const currentMonthIdx = Number(todayStr.slice(5, 7)) - 1; // 0-11
   const selectedYear = selectedYearInput || currentYear;
+  const periodOffset = Math.max(0, Math.min(3650, Math.floor(Number(periodOffsetInput) || 0)));
 
   const [dynamoDays, blogs, comments, subscribers, dynamoCampaigns] = await Promise.all([
     isDynamoDBConfigured() ? getAllAnalyticsDaysFromDynamoDB({ bypassCache }) : Promise.resolve(null),
@@ -335,34 +348,85 @@ export async function getAnalyticsSummaryAsync(
   // Determine active date ranges for Traffic Summary (exact parity with chart series)
   let currentDates: string[] = [];
   let previousDates: string[] = [];
+  let periodLabel = '';
+  let periodStart = todayStr;
+  let periodEnd = todayStr;
+  let targetYearForSeries = currentYear;
+  let targetDateForDaily = todayStr;
 
   if (range === 'daily') {
-    currentDates = [todayStr];
-    previousDates = [shiftDateStr(todayStr, -1)];
+    targetDateForDaily = shiftDateStr(todayStr, -periodOffset);
+    const prevDate = shiftDateStr(targetDateForDaily, -1);
+    currentDates = [targetDateForDaily];
+    previousDates = [prevDate];
+    periodStart = targetDateForDaily;
+    periodEnd = targetDateForDaily;
+    periodLabel =
+      periodOffset === 0
+        ? `Today (${formatDateLabel(targetDateForDaily, true)})`
+        : periodOffset === 1
+          ? `Yesterday (${formatDateLabel(targetDateForDaily, true)})`
+          : formatDateLabel(targetDateForDaily, true);
   } else if (range === 'weekly') {
-    for (let i = 6; i >= 0; i--) currentDates.push(shiftDateStr(todayStr, -i));
-    for (let i = 13; i >= 7; i--) previousDates.push(shiftDateStr(todayStr, -i));
+    const endDate = shiftDateStr(todayStr, -periodOffset * 7);
+    const startDate = shiftDateStr(endDate, -6);
+    for (let i = 6; i >= 0; i--) currentDates.push(shiftDateStr(endDate, -i));
+    for (let i = 13; i >= 7; i--) previousDates.push(shiftDateStr(endDate, -i));
+    periodStart = startDate;
+    periodEnd = endDate;
+    const sameYear = startDate.slice(0, 4) === endDate.slice(0, 4);
+    const spanText = sameYear
+      ? `${formatDateLabel(startDate)} – ${formatDateLabel(endDate, true)}`
+      : `${formatDateLabel(startDate, true)} – ${formatDateLabel(endDate, true)}`;
+    periodLabel = periodOffset === 0 ? `Last 7 Days (${spanText})` : spanText;
   } else if (range === 'monthly') {
-    for (let i = 29; i >= 0; i--) currentDates.push(shiftDateStr(todayStr, -i));
-    for (let i = 59; i >= 30; i--) previousDates.push(shiftDateStr(todayStr, -i));
-  } else {
-    // Yearly: exact same 12 calendar months as the Yearly chart series
-    const currY = Number(todayStr.slice(0, 4));
-    const currM = Number(todayStr.slice(5, 7)); // 1-12
-    const startYearObj = new Date(Date.UTC(currY, currM - 1 - 11, 1));
-    const startStr = startYearObj.toISOString().slice(0, 10);
-    const prevStartStr = new Date(Date.UTC(currY, currM - 1 - 23, 1)).toISOString().slice(0, 10);
+    const targetMonthDate = new Date(Date.UTC(currentYear, currentMonthIdx - periodOffset, 1));
+    const targetY = targetMonthDate.getUTCFullYear();
+    const targetMIdx = targetMonthDate.getUTCMonth(); // 0-11
+    const ym = targetMonthDate.toISOString().slice(0, 7);
+    const daysInMonth = new Date(Date.UTC(targetY, targetMIdx + 1, 0)).getUTCDate();
+    for (let d = 1; d <= daysInMonth; d++) {
+      currentDates.push(`${ym}-${String(d).padStart(2, '0')}`);
+    }
 
-    let cursor = startStr;
-    while (cursor <= todayStr) {
+    const prevMonthDate = new Date(Date.UTC(targetY, targetMIdx - 1, 1));
+    const prevYm = prevMonthDate.toISOString().slice(0, 7);
+    const prevDaysInMonth = new Date(
+      Date.UTC(prevMonthDate.getUTCFullYear(), prevMonthDate.getUTCMonth() + 1, 0)
+    ).getUTCDate();
+    for (let d = 1; d <= prevDaysInMonth; d++) {
+      previousDates.push(`${prevYm}-${String(d).padStart(2, '0')}`);
+    }
+
+    periodStart = `${ym}-01`;
+    periodEnd = `${ym}-${String(daysInMonth).padStart(2, '0')}`;
+    periodLabel = targetMonthDate.toLocaleDateString('en-US', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+  } else {
+    // Yearly: full calendar year (Jan – Dec) for the selected year offset
+    targetYearForSeries = currentYear - periodOffset;
+    const yearStart = `${targetYearForSeries}-01-01`;
+    const yearEnd = `${targetYearForSeries}-12-31`;
+    let cursor = yearStart;
+    while (cursor <= yearEnd) {
       currentDates.push(cursor);
       cursor = shiftDateStr(cursor, 1);
     }
-    let prevCursor = prevStartStr;
-    while (prevCursor < startStr) {
+
+    const prevY = targetYearForSeries - 1;
+    let prevCursor = `${prevY}-01-01`;
+    const prevEnd = `${prevY}-12-31`;
+    while (prevCursor <= prevEnd) {
       previousDates.push(prevCursor);
       prevCursor = shiftDateStr(prevCursor, 1);
     }
+
+    periodStart = yearStart;
+    periodEnd = yearEnd;
+    periodLabel = `Year ${targetYearForSeries}`;
   }
 
   const aggregateDates = (dateList: string[]) => {
@@ -444,14 +508,14 @@ export async function getAnalyticsSummaryAsync(
   }> = [];
 
   if (range === 'daily') {
-    const todayRec = dayMap.get(todayStr);
-    const totalTodayViews = todayRec?.views || 0;
-    const totalTodayVisitors = todayRec?.visitorIds?.length || 0;
+    const dayRec = dayMap.get(targetDateForDaily);
+    const totalDayViews = dayRec?.views || 0;
+    const totalDayVisitors = dayRec?.visitorIds?.length || 0;
     for (let h = 0; h < 24; h++) {
       const hh = String(h).padStart(2, '0');
-      const hv = Number(todayRec?.hours?.[hh] || 0);
+      const hv = Number(dayRec?.hours?.[hh] || 0);
       const estVisitors =
-        totalTodayViews > 0 ? Math.round((hv / totalTodayViews) * totalTodayVisitors) : 0;
+        totalDayViews > 0 ? Math.round((hv / totalDayViews) * totalDayVisitors) : 0;
       series.push({
         key: hh,
         label: formatHourLabel(h),
@@ -485,14 +549,12 @@ export async function getAnalyticsSummaryAsync(
       });
     }
   } else {
-    // Yearly -> 12 rolling months ending current month
-    const currY = Number(todayStr.slice(0, 4));
-    const currM = Number(todayStr.slice(5, 7)); // 1-12
-    for (let offset = 11; offset >= 0; offset--) {
-      const dObj = new Date(Date.UTC(currY, currM - 1 - offset, 1));
+    // Yearly -> all 12 calendar months (Jan – Dec) of selected year
+    for (let mIdx = 0; mIdx < 12; mIdx++) {
+      const dObj = new Date(Date.UTC(targetYearForSeries, mIdx, 1));
       const ym = dObj.toISOString().slice(0, 7); // YYYY-MM
       const label = dObj.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
-      const subLabel = String(dObj.getUTCFullYear());
+      const subLabel = String(targetYearForSeries);
       const monthDays = days.filter((d) => d.date.startsWith(ym));
       const mVisitors = new Set<string>();
       let mViews = 0;
@@ -634,6 +696,10 @@ export async function getAnalyticsSummaryAsync(
   const yearsSet = new Set<number>([currentYear]);
   for (const b of publishedBlogs) {
     const yr = parseDate(b.publishedAt).getFullYear();
+    if (!isNaN(yr) && yr > 2000 && yr <= currentYear + 1) yearsSet.add(yr);
+  }
+  for (const d of days) {
+    const yr = Number((d.date || '').slice(0, 4));
     if (!isNaN(yr) && yr > 2000 && yr <= currentYear + 1) yearsSet.add(yr);
   }
   const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
@@ -808,6 +874,13 @@ export async function getAnalyticsSummaryAsync(
     range,
     todayStr,
     hasTrackedTraffic,
+    period: {
+      offset: periodOffset,
+      label: periodLabel,
+      startDate: periodStart,
+      endDate: periodEnd,
+      canGoNext: periodOffset > 0,
+    },
     trafficSummary: {
       current: {
         views: currAgg.views,

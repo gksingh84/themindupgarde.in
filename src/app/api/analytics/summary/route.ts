@@ -15,10 +15,12 @@ export async function GET(request: Request) {
 
     const yearParam = searchParams.get('year');
     const year = yearParam && /^\d{4}$/.test(yearParam) ? Number(yearParam) : undefined;
+    const offsetParam = Number(searchParams.get('offset') || 0);
+    const offset = Number.isFinite(offsetParam) && offsetParam >= 0 ? Math.floor(offsetParam) : 0;
     // Admin stats dashboard should always reflect latest DynamoDB views/visitors across Lambda containers
     const bypassCache = searchParams.get('cached') !== '1';
 
-    const summary = await getAnalyticsSummaryAsync(range, year, bypassCache);
+    const summary = await getAnalyticsSummaryAsync(range, year, bypassCache, offset);
     return NextResponse.json(summary);
   } catch (err) {
     return NextResponse.json(

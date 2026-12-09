@@ -39,6 +39,8 @@ import {
   Send,
   Trash2,
   Copy,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { SubscribersCommunitySection } from '@/components/SubscribersCommunitySection';
 
@@ -49,6 +51,13 @@ export interface AnalyticsSummaryPayload {
   range: StatsRange;
   todayStr: string;
   hasTrackedTraffic: boolean;
+  period?: {
+    offset: number;
+    label: string;
+    startDate: string;
+    endDate: string;
+    canGoNext: boolean;
+  };
   trafficSummary: {
     current: { views: number; visitors: number; likes: number; comments: number };
     previous: { views: number; visitors: number; likes: number; comments: number };
@@ -194,6 +203,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
   const [password, setPassword] = useState('');
   const [activeTab, setActiveTab] = useState<StatsMainTab>('traffic');
   const [range, setRange] = useState<StatsRange>('weekly');
+  const [periodOffset, setPeriodOffset] = useState<number>(0);
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
   const [platformSubTab, setPlatformSubTab] = useState<'devices' | 'os' | 'browsers' | 'referrers'>('devices');
   const [taxonomySubTab, setTaxonomySubTab] = useState<'categories' | 'tags'>('categories');
@@ -257,7 +267,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
       const data = await res.json();
       if (res.ok && data.success) {
         showToast(data.message || 'Homepage visits removed from stats!', 'success');
-        await fetchSummary(range, selectedYear);
+        await fetchSummary(range, selectedYear, periodOffset, true);
       } else {
         showToast(data.error || 'Failed to clear homepage visits', 'error');
       }
@@ -268,37 +278,45 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
     }
   };
 
-  const fetchSummary = useCallback(async (targetRange: StatsRange, targetYear: number, forceRefresh = false) => {
-    setLoading(true);
-    try {
-      const customCreds = ClientStorage.getDynamoCreds();
-      const headers: Record<string, string> = {};
-      if (customCreds) headers['x-dynamo-creds'] = JSON.stringify(customCreds);
+  const fetchSummary = useCallback(
+    async (
+      targetRange: StatsRange,
+      targetYear: number,
+      targetOffset: number = 0,
+      forceRefresh = false
+    ) => {
+      setLoading(true);
+      try {
+        const customCreds = ClientStorage.getDynamoCreds();
+        const headers: Record<string, string> = {};
+        if (customCreds) headers['x-dynamo-creds'] = JSON.stringify(customCreds);
 
-      const res = await fetch(
-        `/api/analytics/summary?range=${targetRange}&year=${targetYear}${forceRefresh ? '&refresh=true' : ''}`,
-        { headers, cache: 'no-store' }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        setSummary(data);
+        const res = await fetch(
+          `/api/analytics/summary?range=${targetRange}&year=${targetYear}&offset=${targetOffset}${forceRefresh ? '&refresh=true' : ''}`,
+          { headers, cache: 'no-store' }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          setSummary(data);
+        }
+      } catch {
+        // keep previous summary
+      } finally {
+        setLoading(false);
       }
-    } catch {
-      // keep previous summary
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!isAuthenticated) return;
-    fetchSummary(range, selectedYear);
+    fetchSummary(range, selectedYear, periodOffset);
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      fetchSummary(range, selectedYear);
+      fetchSummary(range, selectedYear, periodOffset);
     }, 120000);
     return () => clearInterval(timer);
-  }, [isAuthenticated, range, selectedYear, fetchSummary]);
+  }, [isAuthenticated, range, selectedYear, periodOffset, fetchSummary]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -405,14 +423,63 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
   const likesTrend = calcTrendPct(currTraffic.likes, prevTraffic.likes);
   const commentsTrend = calcTrendPct(currTraffic.comments, prevTraffic.comments);
 
-  const rangeLabel =
+  const defaultRangeLabel =
     range === 'daily'
       ? 'Today (Hourly IST)'
       : range === 'weekly'
         ? 'Last 7 Days'
         : range === 'monthly'
-          ? 'Last 30 Days'
-          : 'Last 12 Months';
+          ? 'This Month'
+          : 'This Year';
+  const rangeLabel = summary?.period?.label || defaultRangeLabel;
+
+  // Build period options anchored to summary.todayStr (IST) for direct jumping
+  const baseTodayStr = summary?.todayStr || new Date().toISOString().slice(0, 10);
+  const baseYear = Number(baseTodayStr.slice(0, 4));
+  const baseMonthIdx = Number(baseTodayStr.slice(5, 7)) - 1;
+  const shiftIsoDate = (isoDate: string, deltaDays: number) => {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+  };
+  const activeDailyDate = summary?.period?.startDate || shiftIsoDate(baseTodayStr, -periodOffset);
+
+  const weekOptions = Array.from({ length: Math.max(16, periodOffset + 1) }, (_, idx) => {
+    const endIso = shiftIsoDate(baseTodayStr, -idx * 7);
+    const startIso = shiftIsoDate(endIso, -6);
+    const fmt = (iso: string, withYr: boolean) =>
+      new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        ...(withYr ? { year: 'numeric' } : {}),
+        timeZone: 'UTC',
+      });
+    const text = `${fmt(startIso, false)} – ${fmt(endIso, true)}`;
+    return {
+      offset: idx,
+      label: idx === 0 ? `Current Week (${text})` : text,
+    };
+  });
+
+  const monthOptions = Array.from({ length: Math.max(24, periodOffset + 1) }, (_, idx) => {
+    const dObj = new Date(Date.UTC(baseYear, baseMonthIdx - idx, 1));
+    return {
+      offset: idx,
+      label: dObj.toLocaleDateString('en-US', {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }),
+    };
+  });
+
+  const minAvailYear = summary?.insights?.availableYears?.length
+    ? Math.min(...summary.insights.availableYears, baseYear - 4)
+    : baseYear - 4;
+  const maxYearOffsets = Math.max(5, baseYear - minAvailYear + 1, periodOffset + 1);
+  const yearOptions = Array.from({ length: maxYearOffsets }, (_, idx) => ({
+    offset: idx,
+    label: String(baseYear - idx),
+  }));
 
   const platformItems = summary?.topPlatforms?.[platformSubTab] || [];
 
@@ -481,7 +548,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
             <span className="hidden sm:inline">iPhone Exclude Link</span>
           </button>
           <button
-            onClick={() => fetchSummary(range, selectedYear, true)}
+            onClick={() => fetchSummary(range, selectedYear, periodOffset, true)}
             className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-indigo-600 border border-slate-200 dark:border-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             title="Refresh live analytics"
           >
@@ -541,20 +608,121 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
         </div>
 
         {activeTab === 'traffic' && (
-          <div className="inline-flex items-center p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 self-start sm:self-auto">
-            {(['daily', 'weekly', 'monthly', 'yearly'] as StatsRange[]).map((r) => (
+          <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+            <div className="inline-flex items-center p-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              {(['daily', 'weekly', 'monthly', 'yearly'] as StatsRange[]).map((r) => (
+                <button
+                  key={r}
+                  onClick={() => {
+                    setRange(r);
+                    setPeriodOffset(0);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer ${
+                    range === r
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+
+            {/* Period Navigator (< Prev | Date/Week/Month/Year Picker | Next >) */}
+            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
               <button
-                key={r}
-                onClick={() => setRange(r)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer ${
-                  range === r
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
+                onClick={() => setPeriodOffset((o) => o + 1)}
+                className="p-1.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                title={`Previous ${range === 'daily' ? 'day' : range === 'weekly' ? 'week' : range === 'monthly' ? 'month' : 'year'}`}
               >
-                {r}
+                <ChevronLeft className="w-4 h-4" />
               </button>
-            ))}
+
+              {range === 'daily' && (
+                <div className="flex items-center gap-1.5 px-2">
+                  <Calendar className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                  <input
+                    type="date"
+                    value={activeDailyDate}
+                    max={baseTodayStr}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) return;
+                      const diffDays = Math.round(
+                        (Date.parse(`${baseTodayStr}T00:00:00Z`) - Date.parse(`${val}T00:00:00Z`)) /
+                          (1000 * 60 * 60 * 24)
+                      );
+                      setPeriodOffset(Math.max(0, diffDays));
+                    }}
+                    className="bg-transparent text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
+                    aria-label="Select date"
+                  />
+                </div>
+              )}
+
+              {range === 'weekly' && (
+                <select
+                  value={periodOffset}
+                  onChange={(e) => setPeriodOffset(Number(e.target.value))}
+                  className="bg-transparent px-2 py-1 text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
+                  aria-label="Select week"
+                >
+                  {weekOptions.map((w) => (
+                    <option key={w.offset} value={w.offset} className="bg-white dark:bg-slate-900">
+                      {w.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {range === 'monthly' && (
+                <select
+                  value={periodOffset}
+                  onChange={(e) => setPeriodOffset(Number(e.target.value))}
+                  className="bg-transparent px-2 py-1 text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
+                  aria-label="Select month"
+                >
+                  {monthOptions.map((m) => (
+                    <option key={m.offset} value={m.offset} className="bg-white dark:bg-slate-900">
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {range === 'yearly' && (
+                <select
+                  value={periodOffset}
+                  onChange={(e) => setPeriodOffset(Number(e.target.value))}
+                  className="bg-transparent px-2.5 py-1 text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
+                  aria-label="Select year"
+                >
+                  {yearOptions.map((y) => (
+                    <option key={y.offset} value={y.offset} className="bg-white dark:bg-slate-900">
+                      {y.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                onClick={() => setPeriodOffset((o) => Math.max(0, o - 1))}
+                disabled={periodOffset === 0}
+                className="p-1.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                title={`Next ${range === 'daily' ? 'day' : range === 'weekly' ? 'week' : range === 'monthly' ? 'month' : 'year'}`}
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+
+              {periodOffset > 0 && (
+                <button
+                  onClick={() => setPeriodOffset(0)}
+                  className="ml-0.5 px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 text-[11px] font-bold hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors cursor-pointer"
+                >
+                  Current
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -564,14 +732,27 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
          ===================================================================== */}
       {activeTab === 'traffic' && (
         <div className="space-y-6">
-          {/* Notice banner when live time-series collection has just started */}
+          {/* Notice banner when live time-series collection has just started or past period has no data */}
           {summary && !summary.hasTrackedTraffic && (
             <div className="p-4 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/60 flex items-start gap-3 text-xs text-indigo-950 dark:text-indigo-200">
               <Activity className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-bold">Live time-series tracking is active!</span> Daily, hourly, visitor, location, and platform metrics accumulate automatically from every reader visit starting today (your existing{' '}
-                <strong>{fallbackAllTimeViews.toLocaleString()}</strong> historical article views are preserved under <strong>Insights &rarr; All-Time Stats</strong> and <strong>Top Blogs</strong> below).
-              </div>
+              {periodOffset > 0 ? (
+                <div>
+                  <span className="font-bold">No tracked traffic for {rangeLabel}.</span> Use the arrows or selector above to switch to another period or return to{' '}
+                  <button
+                    onClick={() => setPeriodOffset(0)}
+                    className="font-bold underline cursor-pointer"
+                  >
+                    Current
+                  </button>
+                  .
+                </div>
+              ) : (
+                <div>
+                  <span className="font-bold">Live time-series tracking is active!</span> Daily, hourly, visitor, location, and platform metrics accumulate automatically from every reader visit starting today (your existing{' '}
+                  <strong>{fallbackAllTimeViews.toLocaleString()}</strong> historical article views are preserved under <strong>Insights &rarr; All-Time Stats</strong> and <strong>Top Blogs</strong> below).
+                </div>
+              )}
             </div>
           )}
 
@@ -592,7 +773,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                 trend: visitorsTrend,
                 icon: Users,
                 accent: 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800/50',
-                sub: `Unique browsers (${range})`,
+                sub: `Unique browsers (${rangeLabel})`,
               },
               {
                 label: 'Likes',
@@ -600,7 +781,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                 trend: likesTrend,
                 icon: Heart,
                 accent: 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-800/50',
-                sub: `Reactions (${range})`,
+                sub: `Reactions (${rangeLabel})`,
               },
               {
                 label: 'Comments',
@@ -608,7 +789,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                 trend: commentsTrend,
                 icon: MessageSquare,
                 accent: 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800/50',
-                sub: `Reader replies (${range})`,
+                sub: `Reader replies (${rangeLabel})`,
               },
             ].map((kpi) => {
               const Icon = kpi.icon;
@@ -778,7 +959,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                 <div className="py-12 text-center space-y-2">
                   <FileText className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
                   <p className="text-xs text-slate-500">
-                    No page views recorded in this {range} window yet.
+                    No page views recorded for {rangeLabel}.
                   </p>
                 </div>
               ) : (
@@ -839,7 +1020,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                 <div className="py-12 text-center space-y-2">
                   <Globe className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
                   <p className="text-xs text-slate-500">
-                    No country traffic recorded in this {range} window yet. Reader locations will appear here automatically on visits.
+                    No country traffic recorded for {rangeLabel}. Reader locations will appear here automatically on visits.
                   </p>
                 </div>
               ) : (
@@ -910,7 +1091,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                   <div className="py-12 text-center space-y-2">
                     <Layers className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
                     <p className="text-xs text-slate-500">
-                      No category views recorded in this {range} window yet.
+                      No category views recorded for {rangeLabel}.
                     </p>
                   </div>
                 ) : (
@@ -946,7 +1127,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                     <div className="py-12 text-center space-y-2">
                       <Tag className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
                       <p className="text-xs text-slate-500">
-                        No tag views recorded in this {range} window yet.
+                        No tag views recorded for {rangeLabel}.
                       </p>
                     </div>
                   ) : (
@@ -1007,7 +1188,7 @@ export function AdminStatsClient({ initialBlogs, initialSummary }: AdminStatsCli
                 <div className="py-12 text-center space-y-2">
                   <Smartphone className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
                   <p className="text-xs text-slate-500">
-                    Platform breakdown ({platformSubTab}) will appear as reader visits are tracked in this {range} window.
+                    Platform breakdown ({platformSubTab}) will appear as reader visits are tracked for {rangeLabel}.
                   </p>
                 </div>
               ) : (

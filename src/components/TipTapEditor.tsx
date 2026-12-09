@@ -8,6 +8,8 @@ import { ResizableImage } from './ResizableImageExtension';
 import Underline from '@tiptap/extension-underline';
 import TextAlign from '@tiptap/extension-text-align';
 import { Table, TableRow, TableCell, TableHeader } from '@tiptap/extension-table';
+import { CellSelection, TableMap, selectedRect, cellAround, isInTable } from '@tiptap/pm/tables';
+import type { SelectionBookmark } from '@tiptap/pm/state';
 import { Node, Extension, Mark, mergeAttributes } from '@tiptap/core';
 
 import {
@@ -47,6 +49,10 @@ import {
   Type,
   Check,
   WrapText,
+  PaintBucket,
+  SquareDashed,
+  Rows3,
+  Columns3,
 } from 'lucide-react';
 
 // Custom TipTap Callout Node for editorial Tip, Warning, and Key Insight cards
@@ -517,16 +523,20 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
   const [tableHeader, setTableHeader] = useState(true);
   const [showRowHeightMenu, setShowRowHeightMenu] = useState(false);
   const [showColWidthMenu, setShowColWidthMenu] = useState(false);
+  const [showCellBgMenu, setShowCellBgMenu] = useState(false);
   const [customRowHeightInput, setCustomRowHeightInput] = useState('44');
   const [customColWidthInput, setCustomColWidthInput] = useState('180');
   const [applyRowToAll, setApplyRowToAll] = useState(false);
+  const [multiSelectTableMode, setMultiSelectTableMode] = useState(false);
+  const multiSelectTableModeRef = React.useRef(false);
+  const multiSelectAnchorPosRef = React.useRef<number | null>(null);
 
   // Typography Controls State
   const [showFontMenu, setShowFontMenu] = useState(false);
   const [showFontSizeMenu, setShowFontSizeMenu] = useState(false);
   const [showSpacingMenu, setShowSpacingMenu] = useState(false);
   const [spacingScope, setSpacingScope] = useState<'selection' | 'all'>('selection');
-  const savedSelectionRef = React.useRef<{ from: number; to: number } | null>(null);
+  const savedSelectionBookmarkRef = React.useRef<SelectionBookmark | null>(null);
 
   const editor = useEditor({
     extensions: [
@@ -574,12 +584,37 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
     }
   }, [editor, content]);
 
-  // Typography helpers
+  useEffect(() => {
+    multiSelectTableModeRef.current = multiSelectTableMode;
+    if (!multiSelectTableMode) {
+      multiSelectAnchorPosRef.current = null;
+    } else if (editor) {
+      const $cell = cellAround(editor.state.selection.$from);
+      multiSelectAnchorPosRef.current = $cell ? $cell.pos : null;
+    }
+  }, [multiSelectTableMode, editor]);
+
+  // Typography helpers (preserve both TextSelection and multi-cell CellSelection across mobile/desktop taps)
   const recordSelection = () => {
     if (editor) {
-      const { from, to } = editor.state.selection;
-      savedSelectionRef.current = { from, to };
+      savedSelectionBookmarkRef.current = editor.state.selection.getBookmark();
     }
+  };
+
+  const restoreSavedSelectionChain = () => {
+    if (!editor) return null;
+    let chain = editor.chain().focus();
+    const bookmark = savedSelectionBookmarkRef.current;
+    if (bookmark) {
+      try {
+        const resolved = bookmark.resolve(editor.state.doc);
+        chain = chain.command(({ tr }) => {
+          tr.setSelection(resolved);
+          return true;
+        });
+      } catch {}
+    }
+    return chain;
   };
 
   const activeFontFamilyAttr = editor?.getAttributes('fontFamily')?.fontFamily as string | undefined;
@@ -602,99 +637,110 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
 
   const applyFontFamily = (familyValue: string) => {
     if (!editor) return;
-    if (savedSelectionRef.current) {
-      editor.chain().focus().setTextSelection(savedSelectionRef.current).run();
-    } else {
-      editor.chain().focus().run();
+    const chain = restoreSavedSelectionChain();
+    if (!chain) return;
+
+    const bookmark = savedSelectionBookmarkRef.current;
+    let resolvedSel = editor.state.selection;
+    if (bookmark) {
+      try {
+        resolvedSel = bookmark.resolve(editor.state.doc);
+      } catch {}
     }
+    const isCellSel = resolvedSel instanceof CellSelection;
 
     if (!familyValue || familyValue === 'default' || familyValue === 'inherit') {
-      if (editor.state.selection.empty) {
-        const { $from } = editor.state.selection;
+      if (!isCellSel && resolvedSel.empty) {
+        const { $from } = resolvedSel;
         const start = $from.start();
         const end = $from.end();
         if (end > start) {
-          editor.chain().focus().setTextSelection({ from: start, to: end }).unsetMark('fontFamily').run();
+          chain.setTextSelection({ from: start, to: end }).unsetMark('fontFamily').run();
+          savedSelectionBookmarkRef.current = null;
           setShowFontMenu(false);
           return;
         }
       }
-      editor.chain().focus().unsetMark('fontFamily').run();
+      chain.unsetMark('fontFamily').run();
+      savedSelectionBookmarkRef.current = null;
       setShowFontMenu(false);
       return;
     }
 
-    if (editor.state.selection.empty) {
-      const { $from } = editor.state.selection;
+    if (!isCellSel && resolvedSel.empty) {
+      const { $from } = resolvedSel;
       const start = $from.start();
       const end = $from.end();
       if (end > start) {
-        editor
-          .chain()
-          .focus()
+        chain
           .setTextSelection({ from: start, to: end })
           .setMark('fontFamily', { fontFamily: familyValue })
           .run();
+        savedSelectionBookmarkRef.current = null;
         setShowFontMenu(false);
         return;
       }
     }
 
-    editor.chain().focus().setMark('fontFamily', { fontFamily: familyValue }).run();
+    chain.setMark('fontFamily', { fontFamily: familyValue }).run();
+    savedSelectionBookmarkRef.current = null;
     setShowFontMenu(false);
   };
 
   const applyFontSize = (sizeValue: string) => {
     if (!editor) return;
-    if (savedSelectionRef.current) {
-      editor.chain().focus().setTextSelection(savedSelectionRef.current).run();
-    } else {
-      editor.chain().focus().run();
+    const chain = restoreSavedSelectionChain();
+    if (!chain) return;
+
+    const bookmark = savedSelectionBookmarkRef.current;
+    let resolvedSel = editor.state.selection;
+    if (bookmark) {
+      try {
+        resolvedSel = bookmark.resolve(editor.state.doc);
+      } catch {}
     }
+    const isCellSel = resolvedSel instanceof CellSelection;
 
     if (!sizeValue || sizeValue === 'default' || sizeValue === 'inherit') {
-      if (editor.state.selection.empty) {
-        const { $from } = editor.state.selection;
+      if (!isCellSel && resolvedSel.empty) {
+        const { $from } = resolvedSel;
         const start = $from.start();
         const end = $from.end();
         if (end > start) {
-          editor.chain().focus().setTextSelection({ from: start, to: end }).unsetMark('fontSize').run();
+          chain.setTextSelection({ from: start, to: end }).unsetMark('fontSize').run();
+          savedSelectionBookmarkRef.current = null;
           setShowFontSizeMenu(false);
           return;
         }
       }
-      editor.chain().focus().unsetMark('fontSize').run();
+      chain.unsetMark('fontSize').run();
+      savedSelectionBookmarkRef.current = null;
       setShowFontSizeMenu(false);
       return;
     }
 
-    if (editor.state.selection.empty) {
-      const { $from } = editor.state.selection;
+    if (!isCellSel && resolvedSel.empty) {
+      const { $from } = resolvedSel;
       const start = $from.start();
       const end = $from.end();
       if (end > start) {
-        editor
-          .chain()
-          .focus()
+        chain
           .setTextSelection({ from: start, to: end })
           .setMark('fontSize', { fontSize: sizeValue })
           .run();
+        savedSelectionBookmarkRef.current = null;
         setShowFontSizeMenu(false);
         return;
       }
     }
 
-    editor.chain().focus().setMark('fontSize', { fontSize: sizeValue }).run();
+    chain.setMark('fontSize', { fontSize: sizeValue }).run();
+    savedSelectionBookmarkRef.current = null;
     setShowFontSizeMenu(false);
   };
 
   const stepFontSize = (delta: number) => {
     if (!editor) return;
-    if (savedSelectionRef.current) {
-      editor.chain().focus().setTextSelection(savedSelectionRef.current).run();
-    } else {
-      editor.chain().focus().run();
-    }
     const currentAttr = editor.getAttributes('fontSize').fontSize as string | undefined;
     const currentPx = currentAttr ? parseInt(currentAttr, 10) : 16;
     const validSizes = [12, 14, 16, 18, 20, 24, 28, 32, 36];
@@ -894,17 +940,12 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       return;
     }
 
-    if (savedSelectionRef.current) {
-      editor.chain().focus().setTextSelection(savedSelectionRef.current).run();
-    } else {
-      editor.chain().focus().run();
-    }
-
-    let chain = editor.chain().focus();
+    let chain = restoreSavedSelectionChain() || editor.chain().focus();
     for (const nodeType of SPACING_NODE_TYPES) {
       chain = chain.updateAttributes(nodeType, changes);
     }
     chain.run();
+    savedSelectionBookmarkRef.current = null;
   };
 
   const applyLineHeight = (val: string) => {
@@ -937,108 +978,203 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
     setShowTableModal(false);
   };
 
+  const mergeInlineCss = (existingStyle: string, stripRegexes: RegExp[], appendCss: string) => {
+    let cleaned = existingStyle || '';
+    for (const rx of stripRegexes) {
+      cleaned = cleaned.replace(rx, '');
+    }
+    cleaned = cleaned.replace(/\s*;\s*;+/g, ';').trim();
+    if (cleaned && !cleaned.endsWith(';')) cleaned += ';';
+    if (!appendCss) return cleaned;
+    return cleaned ? `${cleaned} ${appendCss}`.trim() : appendCss.trim();
+  };
+
   const applyRowHeight = (heightPx: number, applyToAll = false) => {
     if (!editor) return;
     const h = Math.max(24, Math.min(300, Math.round(heightPx)));
     const paddingY = Math.max(3, Math.min(24, Math.round((h - 20) / 4)));
     const heightStyle = `height: ${h}px; min-height: ${h}px; padding-top: ${paddingY}px; padding-bottom: ${paddingY}px;`;
+    const heightStrips = [/(min-)?height\s*:\s*[^;]+;?/gi, /padding-(top|bottom)\s*:\s*[^;]+;?/gi];
 
     const { state, dispatch } = editor.view;
     const { selection } = state;
+    const bookmark = selection.getBookmark();
     let tr = state.tr;
 
-    if (applyToAll) {
-      let tablePos = -1;
-      let tableNode: any = null;
-      for (let d = selection.$from.depth; d > 0; d--) {
-        if (selection.$from.node(d).type.name === 'table') {
-          tablePos = selection.$from.before(d);
-          tableNode = selection.$from.node(d);
-          break;
-        }
-      }
-      if (tableNode && tablePos >= 0) {
-        let curRowPos = tablePos + 1;
-        tableNode.forEach((rowNode: any) => {
+    if (isInTable(state)) {
+      const rect = selectedRect(state);
+      const startRow = applyToAll ? 0 : rect.top;
+      const endRow = applyToAll ? rect.map.height - 1 : rect.bottom - 1;
+
+      let curRowPos = rect.tableStart;
+      for (let r = 0; r < rect.table.childCount; r++) {
+        const rowNode = rect.table.child(r);
+        if (r >= startRow && r <= endRow) {
           tr = tr.setNodeMarkup(curRowPos, undefined, {
             ...rowNode.attrs,
             style: `height: ${h}px;`,
           });
           let curCellPos = curRowPos + 1;
-          rowNode.forEach((cellNode: any) => {
-            const curStyle = cellNode.attrs.style || '';
-            const cleaned = curStyle
-              .replace(/(min-)?height\s*:\s*[^;]+;?/gi, '')
-              .replace(/padding-(top|bottom)\s*:\s*[^;]+;?/gi, '')
-              .trim();
-            const newStyle = cleaned ? `${cleaned} ${heightStyle}` : heightStyle;
+          for (let c = 0; c < rowNode.childCount; c++) {
+            const cellNode = rowNode.child(c);
+            const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), heightStrips, heightStyle);
             tr = tr.setNodeMarkup(curCellPos, undefined, {
               ...cellNode.attrs,
               style: newStyle,
             });
             curCellPos += cellNode.nodeSize;
-          });
-          curRowPos += rowNode.nodeSize;
-        });
-        dispatch(tr);
-      }
-    } else {
-      let rowPos = -1;
-      let rowNode: any = null;
-      for (let d = selection.$from.depth; d > 0; d--) {
-        if (selection.$from.node(d).type.name === 'tableRow') {
-          rowPos = selection.$from.before(d);
-          rowNode = selection.$from.node(d);
-          break;
+          }
         }
+        curRowPos += rowNode.nodeSize;
       }
-      if (rowNode && rowPos >= 0) {
-        tr = tr.setNodeMarkup(rowPos, undefined, {
-          ...rowNode.attrs,
-          style: `height: ${h}px;`,
-        });
-        let curCellPos = rowPos + 1;
-        rowNode.forEach((cellNode: any) => {
-          const curStyle = cellNode.attrs.style || '';
-          const cleaned = curStyle
-            .replace(/(min-)?height\s*:\s*[^;]+;?/gi, '')
-            .replace(/padding-(top|bottom)\s*:\s*[^;]+;?/gi, '')
-            .trim();
-          const newStyle = cleaned ? `${cleaned} ${heightStyle}` : heightStyle;
-          tr = tr.setNodeMarkup(curCellPos, undefined, {
-            ...cellNode.attrs,
-            style: newStyle,
-          });
-          curCellPos += cellNode.nodeSize;
-        });
-        dispatch(tr);
-      } else {
-        editor.chain().focus().setCellAttribute('style', heightStyle).run();
-      }
+
+      try {
+        tr.setSelection(bookmark.resolve(tr.doc));
+      } catch {}
+      dispatch(tr);
+      return;
     }
+
+    editor.chain().focus().setCellAttribute('style', heightStyle).run();
   };
 
   const applyColWidth = (widthPx: number) => {
     if (!editor) return;
-    if (widthPx <= 0) {
-      editor
-        .chain()
-        .focus()
-        .setCellAttribute('colwidth', null)
-        .setCellAttribute('style', '')
-        .run();
+    const { state, dispatch } = editor.view;
+    if (!isInTable(state)) return;
+
+    const bookmark = state.selection.getBookmark();
+    const w = widthPx > 0 ? Math.max(30, Math.min(800, Math.round(widthPx))) : 0;
+    const widthStyle = w > 0 ? `width: ${w}px; min-width: ${w}px;` : '';
+    const widthStrips = [/(min-)?width\s*:\s*[^;]+;?/gi];
+
+    const rect = selectedRect(state);
+    const seenPositions = new Set<number>();
+    let tr = state.tr;
+
+    // Update all cells in all selected columns (rect.left .. rect.right - 1) across every row
+    for (let r = 0; r < rect.map.height; r++) {
+      for (let c = rect.left; c < rect.right; c++) {
+        const cellRelPos = rect.map.map[r * rect.map.width + c];
+        const cellAbsPos = rect.tableStart + cellRelPos;
+        if (seenPositions.has(cellAbsPos)) continue;
+        seenPositions.add(cellAbsPos);
+        const cellNode = tr.doc.nodeAt(cellAbsPos);
+        if (!cellNode) continue;
+        const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), widthStrips, widthStyle);
+        tr = tr.setNodeMarkup(cellAbsPos, undefined, {
+          ...cellNode.attrs,
+          colwidth: w > 0 ? [w] : null,
+          style: newStyle || null,
+        });
+      }
+    }
+
+    try {
+      tr.setSelection(bookmark.resolve(tr.doc));
+    } catch {}
+    dispatch(tr);
+  };
+
+  const applyCellBackground = (bgColor: string | null) => {
+    if (!editor) return;
+    const { state, dispatch } = editor.view;
+    if (!isInTable(state)) return;
+
+    const bookmark = state.selection.getBookmark();
+    const bgStrips = [/background(-color)?\s*:\s*[^;]+;?/gi];
+    const appendCss = bgColor ? `background-color: ${bgColor};` : '';
+    let tr = state.tr;
+
+    if (state.selection instanceof CellSelection) {
+      state.selection.forEachCell((cellNode, pos) => {
+        const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), bgStrips, appendCss);
+        tr = tr.setNodeMarkup(pos, undefined, {
+          ...cellNode.attrs,
+          style: newStyle || null,
+        });
+      });
+    } else {
+      const $cell = cellAround(state.selection.$from);
+      if ($cell) {
+        const cellNode = state.doc.nodeAt($cell.pos);
+        if (cellNode) {
+          const newStyle = mergeInlineCss(String(cellNode.attrs.style || ''), bgStrips, appendCss);
+          tr = tr.setNodeMarkup($cell.pos, undefined, {
+            ...cellNode.attrs,
+            style: newStyle || null,
+          });
+        }
+      }
+    }
+
+    try {
+      tr.setSelection(bookmark.resolve(tr.doc));
+    } catch {}
+    dispatch(tr);
+    setShowCellBgMenu(false);
+  };
+
+  const selectTableCellsRange = (mode: 'row' | 'extendRow' | 'col' | 'extendCol' | 'all' | 'clear') => {
+    if (!editor) return;
+    const { state, dispatch } = editor.view;
+    if (!isInTable(state)) return;
+
+    const rect = selectedRect(state);
+    const { map, table, tableStart } = rect;
+    let top = rect.top;
+    let bottom = rect.bottom - 1;
+    let left = rect.left;
+    let right = rect.right - 1;
+
+    if (mode === 'clear') {
+      const firstCellPos = tableStart + map.positionAt(top, left, table);
+      const $pos = state.doc.resolve(firstCellPos + 1);
+      editor.chain().focus().setTextSelection($pos.pos).run();
+      setMultiSelectTableMode(false);
       return;
     }
-    const w = Math.max(30, Math.min(800, Math.round(widthPx)));
-    const widthStyle = `width: ${w}px; min-width: ${w}px;`;
 
-    editor
-      .chain()
-      .focus()
-      .setCellAttribute('colwidth', [w])
-      .setCellAttribute('style', widthStyle)
-      .run();
+    if (mode === 'row') {
+      left = 0;
+      right = map.width - 1;
+    } else if (mode === 'extendRow') {
+      bottom = Math.min(map.height - 1, bottom + 1);
+    } else if (mode === 'col') {
+      top = 0;
+      bottom = map.height - 1;
+    } else if (mode === 'extendCol') {
+      right = Math.min(map.width - 1, right + 1);
+    } else if (mode === 'all') {
+      top = 0;
+      left = 0;
+      bottom = map.height - 1;
+      right = map.width - 1;
+    }
+
+    const anchorPos = tableStart + map.positionAt(top, left, table);
+    const headPos = tableStart + map.positionAt(bottom, right, table);
+    const cellSel = CellSelection.create(state.doc, anchorPos, headPos);
+    dispatch(state.tr.setSelection(cellSel));
+    editor.view.focus();
   };
+
+  // Compute active multi-cell selection summary for Table Tools badge
+  const tableSelectionSummary = React.useMemo(() => {
+    if (!editor || !editor.isActive('table')) return null;
+    const { selection } = editor.state;
+    if (selection instanceof CellSelection) {
+      const rect = selectedRect(editor.state);
+      const rows = rect.bottom - rect.top;
+      const cols = rect.right - rect.left;
+      let cells = 0;
+      selection.forEachCell(() => {
+        cells++;
+      });
+      return { isMulti: true, rows, cols, cells };
+    }
+    return { isMulti: false, rows: 1, cols: 1, cells: 1 };
+  }, [editor, editor?.state.selection]);
 
   const setCellHeightPreset = (preset: 'compact' | 'normal' | 'spacious' | 'tall') => {
     let px = 44;
@@ -1152,13 +1288,53 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       }
     };
 
+    const onCellTapOrShiftClick = (e: MouseEvent) => {
+      if (!multiSelectTableModeRef.current && !e.shiftKey) return;
+      const clickedEl = (e.target as HTMLElement)?.closest('td, th') as HTMLElement | null;
+      if (!clickedEl || !dom.contains(clickedEl)) return;
+
+      try {
+        const rawPos = editor.view.posAtDOM(clickedEl, 0);
+        const $resolved = editor.state.doc.resolve(rawPos);
+        const $targetCell = cellAround($resolved);
+        if (!$targetCell) return;
+
+        let anchorPos = multiSelectAnchorPosRef.current;
+        if (anchorPos === null || e.shiftKey) {
+          const $curr = cellAround(editor.state.selection.$from);
+          if ($curr && !multiSelectTableModeRef.current) {
+            anchorPos = $curr.pos;
+          }
+        }
+
+        if (anchorPos === null) {
+          multiSelectAnchorPosRef.current = $targetCell.pos;
+          return;
+        }
+
+        const $anchor = editor.state.doc.resolve(anchorPos);
+        const anchorRect = $anchor.node(-1);
+        const headRect = $targetCell.node(-1);
+        if (!anchorRect || !headRect || anchorRect.type.name !== 'table' || anchorRect !== headRect) {
+          multiSelectAnchorPosRef.current = $targetCell.pos;
+          return;
+        }
+
+        e.preventDefault();
+        const cellSel = CellSelection.create(editor.state.doc, anchorPos, $targetCell.pos);
+        editor.view.dispatch(editor.state.tr.setSelection(cellSel));
+      } catch {}
+    };
+
     dom.addEventListener('mousemove', onMouseMove);
     dom.addEventListener('mousedown', onMouseDown);
+    dom.addEventListener('click', onCellTapOrShiftClick);
     window.addEventListener('mouseup', onMouseUp);
 
     return () => {
       dom.removeEventListener('mousemove', onMouseMove);
       dom.removeEventListener('mousedown', onMouseDown);
+      dom.removeEventListener('click', onCellTapOrShiftClick);
       window.removeEventListener('mouseup', onMouseUp);
     };
   }, [editor, applyRowToAll]);
@@ -1179,13 +1355,18 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         <div className="relative">
           <button
             type="button"
-            onMouseDown={recordSelection}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              recordSelection();
+            }}
             onClick={() => {
+              recordSelection();
               setShowFontMenu(!showFontMenu);
               setShowFontSizeMenu(false);
+              setShowSpacingMenu(false);
               setShowCardsMenu(false);
             }}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 border ${
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer touch-manipulation flex items-center gap-1.5 border ${
               showFontMenu || activeFontFamilyAttr
                 ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-400'
                 : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-navy-700 hover:bg-slate-100 dark:hover:bg-navy-800'
@@ -1201,8 +1382,8 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
 
           {showFontMenu && (
             <>
-              <div className="fixed inset-0 z-40" onClick={() => setShowFontMenu(false)} />
-              <div className="absolute left-0 mt-1.5 w-72 sm:w-80 max-h-80 overflow-y-auto p-2 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-xl z-50 flex flex-col gap-1 text-xs animate-in fade-in-50">
+              <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowFontMenu(false)} />
+              <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1.5 sm:absolute sm:w-80 sm:max-h-80 overflow-y-auto p-2 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] flex flex-col gap-1 text-xs animate-in fade-in-50">
                 <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-navy-800 flex items-center justify-between">
                   <span>Editorial Typography</span>
                   <span className="text-[10px] font-normal lowercase opacity-80">9 popular blog fonts</span>
@@ -1251,13 +1432,18 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         <div className="relative flex items-center">
           <button
             type="button"
-            onMouseDown={recordSelection}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              recordSelection();
+            }}
             onClick={() => {
+              recordSelection();
               setShowFontSizeMenu(!showFontSizeMenu);
               setShowFontMenu(false);
+              setShowSpacingMenu(false);
               setShowCardsMenu(false);
             }}
-            className={`px-2.5 py-1.5 rounded-l-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1 border border-r-0 ${
+            className={`px-2.5 py-1.5 rounded-l-lg text-xs font-semibold transition-all cursor-pointer touch-manipulation flex items-center gap-1 border border-r-0 ${
               showFontSizeMenu || activeFontSizeAttr
                 ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-400'
                 : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-navy-700 hover:bg-slate-100 dark:hover:bg-navy-800'
@@ -1276,7 +1462,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
               recordSelection();
             }}
             onClick={() => stepFontSize(-1)}
-            className="px-1.5 py-1.5 text-xs font-bold border-y border-slate-300 dark:border-navy-700 bg-white dark:bg-navy-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-navy-800 transition-colors cursor-pointer"
+            className="px-1.5 py-1.5 text-xs font-bold border-y border-slate-300 dark:border-navy-700 bg-white dark:bg-navy-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-navy-800 transition-colors cursor-pointer touch-manipulation"
             title="Decrease Font Size (A-)"
           >
             A-
@@ -1288,7 +1474,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
               recordSelection();
             }}
             onClick={() => stepFontSize(1)}
-            className="px-1.5 py-1.5 rounded-r-lg text-xs font-bold border border-l-0 border-slate-300 dark:border-navy-700 bg-white dark:bg-navy-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-navy-800 transition-colors cursor-pointer"
+            className="px-1.5 py-1.5 rounded-r-lg text-xs font-bold border border-l-0 border-slate-300 dark:border-navy-700 bg-white dark:bg-navy-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-navy-800 transition-colors cursor-pointer touch-manipulation"
             title="Increase Font Size (A+)"
           >
             A+
@@ -1296,8 +1482,8 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
 
           {showFontSizeMenu && (
             <>
-              <div className="fixed inset-0 z-40" onClick={() => setShowFontSizeMenu(false)} />
-              <div className="absolute left-0 mt-1.5 top-full w-56 max-h-72 overflow-y-auto p-2 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-xl z-50 flex flex-col gap-1 text-xs animate-in fade-in-50">
+              <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowFontSizeMenu(false)} />
+              <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1.5 sm:absolute sm:w-56 sm:max-h-72 overflow-y-auto p-2 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] flex flex-col gap-1 text-xs animate-in fade-in-50">
                 <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-navy-800">
                   Font Sizes
                 </div>
@@ -1495,14 +1681,18 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         <div className="relative">
           <button
             type="button"
-            onMouseDown={recordSelection}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              recordSelection();
+            }}
             onClick={() => {
+              recordSelection();
               setShowSpacingMenu(!showSpacingMenu);
               setShowFontMenu(false);
               setShowFontSizeMenu(false);
               setShowCardsMenu(false);
             }}
-            className={`px-2 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1 border ${
+            className={`px-2 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer touch-manipulation flex items-center gap-1 border ${
               showSpacingMenu || activeLineHeight !== 'default' || activeParagraphSpacing !== 'default'
                 ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-400'
                 : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-navy-700 hover:bg-slate-100 dark:hover:bg-navy-800'
@@ -1516,8 +1706,8 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
 
           {showSpacingMenu && (
             <>
-              <div className="fixed inset-0 z-40" onClick={() => setShowSpacingMenu(false)} />
-              <div className="absolute left-0 mt-1.5 w-72 sm:w-80 max-h-[420px] overflow-y-auto p-3 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-xl z-50 space-y-3 text-xs animate-in fade-in-50">
+              <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowSpacingMenu(false)} />
+              <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1.5 sm:absolute sm:w-80 sm:max-h-[420px] overflow-y-auto p-3 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] space-y-3 text-xs animate-in fade-in-50">
                 {/* Scope Switcher: Selected vs Entire Article */}
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-navy-800">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
@@ -1733,10 +1923,10 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
           {showCardsMenu && (
             <>
               <div
-                className="fixed inset-0 z-40"
+                className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent"
                 onClick={() => setShowCardsMenu(false)}
               />
-              <div className="absolute left-0 mt-1.5 w-72 p-2 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-xl z-50 flex flex-col gap-1.5 text-xs animate-in fade-in-50">
+              <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1.5 sm:absolute sm:w-72 overflow-y-auto p-2 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] flex flex-col gap-1.5 text-xs animate-in fade-in-50">
                 <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-navy-800">
                   Editorial Cards
                 </div>
@@ -2053,9 +2243,180 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
       {/* Dynamic Table Control Bar (active whenever cursor is inside any table) */}
       {editor.isActive('table') && (
         <div className="bg-amber-50/95 dark:bg-navy-950/95 border-b border-amber-200 dark:border-navy-800 px-3 py-2 flex flex-wrap items-center gap-1.5 text-xs text-navy-800 dark:text-offwhite shadow-xs z-20">
-          <div className="flex items-center gap-1 text-[11px] font-bold text-amberBrand uppercase tracking-wider pr-1.5 border-r border-amber-200 dark:border-navy-800 mr-0.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-amberBrand uppercase tracking-wider pr-1.5 border-r border-amber-200 dark:border-navy-800 mr-0.5">
             <TableIcon className="w-3.5 h-3.5" />
             <span>Table Tools</span>
+            {tableSelectionSummary?.isMulti && (
+              <span className="px-1.5 py-0.5 rounded-md bg-amberBrand text-navy-950 text-[10px] font-extrabold normal-case">
+                {tableSelectionSummary.rows}R &times; {tableSelectionSummary.cols}C ({tableSelectionSummary.cells})
+              </span>
+            )}
+          </div>
+
+          {/* Multi-Row / Multi-Column Selection Controls */}
+          <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-amber-300/80 dark:border-amber-800/70 rounded-lg p-0.5 shadow-2xs">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setMultiSelectTableMode((v) => !v)}
+              title="Tap Cell A then Cell B to select multiple rows & columns at once (Desktop: also hold Shift + Click)"
+              className={`px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                multiSelectTableMode
+                  ? 'bg-amberBrand text-navy-950 shadow-xs'
+                  : 'hover:bg-slate-100 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <SquareDashed className="w-3 h-3" />
+              <span>{multiSelectTableMode ? 'Tap 2nd Cell…' : 'Multi-Select'}</span>
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => selectTableCellsRange('row')}
+              title="Select entire current row"
+              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
+            >
+              <Rows3 className="w-3 h-3 text-amberBrand" />
+              <span>Row</span>
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => selectTableCellsRange('extendRow')}
+              title="Add next row down to selection"
+              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 text-emerald-700 dark:text-emerald-400 cursor-pointer"
+            >
+              +Row
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => selectTableCellsRange('col')}
+              title="Select entire current column"
+              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
+            >
+              <Columns3 className="w-3 h-3 text-blue-600" />
+              <span>Col</span>
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => selectTableCellsRange('extendCol')}
+              title="Add next column right to selection"
+              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 text-blue-600 dark:text-blue-400 cursor-pointer"
+            >
+              +Col
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => selectTableCellsRange('all')}
+              title="Select all rows & columns in table"
+              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+            >
+              All
+            </button>
+            {tableSelectionSummary?.isMulti && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => selectTableCellsRange('clear')}
+                title="Clear multi-cell selection"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+              >
+                1 Cell
+              </button>
+            )}
+          </div>
+
+          {/* Format Selected Cells at Once (Bold, Align, Cell Background Fill) */}
+          <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleBold().run()}
+              title="Bold text in selected cell(s)"
+              className={`p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer ${
+                editor.isActive('bold') ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300' : ''
+              }`}
+            >
+              <Bold className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().setTextAlign('left').run()}
+              title="Align selected cells Left"
+              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+            >
+              <AlignLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().setTextAlign('center').run()}
+              title="Align selected cells Center"
+              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+            >
+              <AlignCenter className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().setTextAlign('right').run()}
+              title="Align selected cells Right"
+              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+            >
+              <AlignRight className="w-3.5 h-3.5" />
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setShowCellBgMenu((p) => !p);
+                  setShowRowHeightMenu(false);
+                  setShowColWidthMenu(false);
+                }}
+                title="Background fill color for all selected cells/rows/columns"
+                className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
+              >
+                <PaintBucket className="w-3 h-3 text-amberBrand" />
+                <span>Cell Fill</span>
+              </button>
+              {showCellBgMenu && (
+                <>
+                  <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowCellBgMenu(false)} />
+                  <div className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-52 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 text-xs">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Fill Selected Cells
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[
+                        { label: 'None', color: null, swatch: 'bg-white dark:bg-navy-950 border-slate-300 dark:border-slate-700' },
+                        { label: 'Slate', color: 'rgba(64, 91, 120, 0.14)', swatch: 'bg-slate-200 dark:bg-slate-700 border-slate-300' },
+                        { label: 'Amber', color: 'rgba(217, 119, 6, 0.16)', swatch: 'bg-amber-200 dark:bg-amber-800 border-amber-300' },
+                        { label: 'Green', color: 'rgba(16, 185, 129, 0.15)', swatch: 'bg-emerald-200 dark:bg-emerald-800 border-emerald-300' },
+                        { label: 'Blue', color: 'rgba(59, 130, 246, 0.15)', swatch: 'bg-blue-200 dark:bg-blue-800 border-blue-300' },
+                        { label: 'Rose', color: 'rgba(244, 63, 94, 0.14)', swatch: 'bg-rose-200 dark:bg-rose-800 border-rose-300' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => applyCellBackground(opt.color)}
+                          className="flex flex-col items-center gap-1 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+                        >
+                          <span className={`w-5 h-5 rounded-md border ${opt.swatch}`} />
+                          <span className="text-[10px] font-semibold">{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
 
           {/* Row Management */}
@@ -2105,8 +2466,8 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
               </button>
               {showRowHeightMenu && (
                 <>
-                  <div className="fixed inset-0 z-40" onClick={() => setShowRowHeightMenu(false)} />
-                  <div className="absolute left-0 mt-1 w-60 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-xl z-50 p-2.5 space-y-2 animate-in fade-in-50 text-xs">
+                  <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowRowHeightMenu(false)} />
+                  <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-60 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
                     <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                         Row Height (Manual)
@@ -2265,8 +2626,8 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
               </button>
               {showColWidthMenu && (
                 <>
-                  <div className="fixed inset-0 z-40" onClick={() => setShowColWidthMenu(false)} />
-                  <div className="absolute left-0 mt-1 w-60 rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-xl z-50 p-2.5 space-y-2 animate-in fade-in-50 text-xs">
+                  <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowColWidthMenu(false)} />
+                  <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-60 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
                     <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                         Column Width (Manual)
