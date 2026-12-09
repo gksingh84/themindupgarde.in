@@ -617,6 +617,35 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         class:
           'min-h-[500px] p-4 sm:p-6 outline-none focus:outline-none ring-0 focus:ring-0 text-slate-900 dark:text-slate-200 border-0 focus:border-0 focus:shadow-none',
       },
+      transformPastedHTML(html) {
+        if (!html || !/<table/i.test(html) || typeof window === 'undefined') return html;
+        try {
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          doc.querySelectorAll('table').forEach((tbl) => {
+            tbl.removeAttribute('style');
+            tbl.removeAttribute('width');
+            tbl.removeAttribute('height');
+            tbl.removeAttribute('border');
+            tbl.removeAttribute('cellpadding');
+            tbl.removeAttribute('cellspacing');
+            tbl.setAttribute('data-borders', 'all');
+            tbl.querySelectorAll('col, colgroup').forEach((c) => {
+              c.removeAttribute('style');
+              c.removeAttribute('width');
+            });
+            tbl.querySelectorAll('tr, td, th').forEach((el) => {
+              el.removeAttribute('style');
+              el.removeAttribute('width');
+              el.removeAttribute('height');
+              el.removeAttribute('bgcolor');
+              el.removeAttribute('colwidth');
+            });
+          });
+          return doc.body.innerHTML;
+        } catch {
+          return html;
+        }
+      },
     },
     onUpdate: ({ editor }) => {
       onChange(editor.getHTML());
@@ -1324,6 +1353,55 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
     } catch {}
     dispatch(tr);
     setShowBordersMenu(false);
+  };
+
+  const resetTableFormatting = () => {
+    if (!editor) return;
+    const state = resolveTableState();
+    if (!state) return;
+
+    const { dispatch } = editor.view;
+    const bookmark = state.selection.getBookmark();
+    const rect = selectedRect(state);
+    const tableNodePos = rect.tableStart - 1;
+    let tr = state.tr;
+
+    // Reset table wrapper attributes
+    tr = tr.setNodeMarkup(tableNodePos, undefined, {
+      ...rect.table.attrs,
+      style: null,
+      borderStyle: 'all',
+    });
+
+    // Reset every row & cell inline style and colwidth
+    let curRowPos = rect.tableStart;
+    for (let r = 0; r < rect.table.childCount; r++) {
+      const rowNode = rect.table.child(r);
+      if (rowNode.attrs?.style) {
+        tr = tr.setNodeMarkup(curRowPos, undefined, {
+          ...rowNode.attrs,
+          style: null,
+        });
+      }
+      let curCellPos = curRowPos + 1;
+      for (let c = 0; c < rowNode.childCount; c++) {
+        const cellNode = rowNode.child(c);
+        tr = tr.setNodeMarkup(curCellPos, undefined, {
+          ...cellNode.attrs,
+          colwidth: null,
+          style: null,
+        });
+        curCellPos += cellNode.nodeSize;
+      }
+      curRowPos += rowNode.nodeSize;
+    }
+
+    try {
+      tr.setSelection(bookmark.resolve(tr.doc));
+    } catch {}
+    dispatch(tr);
+    setCustomRowHeightInput('44');
+    setCustomColWidthInput('auto');
   };
 
   const applyCellBackground = (bgColor: string | null) => {
@@ -2529,619 +2607,622 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
 
       {/* Dynamic Table Control Bar (active whenever cursor is inside any table) */}
       {editor.isActive('table') && (
-        <div className="bg-amber-50/95 dark:bg-navy-950/95 border-b border-amber-200 dark:border-navy-800 px-3 py-2 flex flex-wrap items-center gap-1.5 text-xs text-navy-800 dark:text-offwhite shadow-xs z-20">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold text-amberBrand uppercase tracking-wider pr-1.5 border-r border-amber-200 dark:border-navy-800 mr-0.5">
-            <TableIcon className="w-3.5 h-3.5" />
-            <span>Table Tools</span>
-            {tableSelectionSummary?.isMulti && (
-              <span className="px-1.5 py-0.5 rounded-md bg-amberBrand text-navy-950 text-[10px] font-extrabold normal-case">
-                {tableSelectionSummary.rows}R &times; {tableSelectionSummary.cols}C ({tableSelectionSummary.cells})
-              </span>
-            )}
-          </div>
+        <div className="bg-slate-50/95 dark:bg-navy-950/95 border-b border-slate-200 dark:border-navy-800 px-2.5 py-2 flex flex-col gap-1.5 text-xs text-navy-800 dark:text-offwhite shadow-xs z-20">
+          {/* Row 1: Selection & Row/Column Structure */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-amberBrand uppercase tracking-wider pr-1.5 border-r border-slate-200 dark:border-navy-800 shrink-0">
+              <TableIcon className="w-3.5 h-3.5" />
+              <span>Table</span>
+              {tableSelectionSummary?.isMulti && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amberBrand text-navy-950 text-[10px] font-extrabold normal-case">
+                  {tableSelectionSummary.rows}R &times; {tableSelectionSummary.cols}C
+                </span>
+              )}
+            </div>
 
-          {/* Multi-Row / Multi-Column Selection Controls */}
-          <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-amber-300/80 dark:border-amber-800/70 rounded-lg p-0.5 shadow-2xs">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setMultiSelectTableMode((v) => !v)}
-              title="Tap Cell A then Cell B to select multiple rows & columns at once (Desktop: also hold Shift + Click)"
-              className={`px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
-                multiSelectTableMode
-                  ? 'bg-amberBrand text-navy-950 shadow-xs'
-                  : 'hover:bg-slate-100 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              <SquareDashed className="w-3 h-3" />
-              <span>{multiSelectTableMode ? 'Tap 2nd Cell…' : 'Multi-Select'}</span>
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => selectTableCellsRange('row')}
-              title="Select entire current row"
-              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
-            >
-              <Rows3 className="w-3 h-3 text-amberBrand" />
-              <span>Row</span>
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => selectTableCellsRange('extendRow')}
-              title="Add next row down to selection"
-              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 text-emerald-700 dark:text-emerald-400 cursor-pointer"
-            >
-              +Row
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => selectTableCellsRange('col')}
-              title="Select entire current column"
-              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
-            >
-              <Columns3 className="w-3 h-3 text-blue-600" />
-              <span>Col</span>
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => selectTableCellsRange('extendCol')}
-              title="Add next column right to selection"
-              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 text-blue-600 dark:text-blue-400 cursor-pointer"
-            >
-              +Col
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => selectTableCellsRange('all')}
-              title="Select all rows & columns in table"
-              className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
-            >
-              All
-            </button>
-            {tableSelectionSummary?.isMulti && (
+            {/* Multi-Row / Multi-Column Selection */}
+            <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs shrink-0">
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => selectTableCellsRange('clear')}
-                title="Clear multi-cell selection"
-                className="px-1.5 py-1 rounded text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+                onClick={() => setMultiSelectTableMode((v) => !v)}
+                title="Tap Cell A then Cell B to select multiple rows & columns (Desktop: also Shift + Click)"
+                className={`px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                  multiSelectTableMode
+                    ? 'bg-amberBrand text-navy-950 shadow-xs'
+                    : 'hover:bg-slate-100 dark:hover:bg-navy-800 text-slate-700 dark:text-slate-200'
+                }`}
               >
-                1 Cell
+                <SquareDashed className="w-3 h-3" />
+                <span>{multiSelectTableMode ? 'Tap 2nd Cell…' : 'Multi-Select'}</span>
               </button>
-            )}
-          </div>
-
-          {/* Format Selected Cells at Once (Bold, Align, Cell Background Fill) */}
-          <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => editor.chain().focus().toggleBold().run()}
-              title="Bold text in selected cell(s)"
-              className={`p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer ${
-                editor.isActive('bold') ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300' : ''
-              }`}
-            >
-              <Bold className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => editor.chain().focus().setTextAlign('left').run()}
-              title="Align selected cells Left"
-              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
-            >
-              <AlignLeft className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => editor.chain().focus().setTextAlign('center').run()}
-              title="Align selected cells Center"
-              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
-            >
-              <AlignCenter className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => editor.chain().focus().setTextAlign('right').run()}
-              title="Align selected cells Right"
-              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
-            >
-              <AlignRight className="w-3.5 h-3.5" />
-            </button>
-
-            <div className="relative">
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setShowCellBgMenu((p) => !p);
-                  setShowRowHeightMenu(false);
-                  setShowColWidthMenu(false);
-                }}
-                title="Background fill color for all selected cells/rows/columns"
-                className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
+                onClick={() => selectTableCellsRange('row')}
+                title="Select entire row"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
               >
-                <PaintBucket className="w-3 h-3 text-amberBrand" />
-                <span>Cell Fill</span>
+                <Rows3 className="w-3 h-3 text-amberBrand" />
+                <span>Row</span>
               </button>
-              {showCellBgMenu && (
-                <>
-                  <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowCellBgMenu(false)} />
-                  <div className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-52 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 text-xs">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Fill Selected Cells
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {[
-                        { label: 'None', color: null, swatch: 'bg-white dark:bg-navy-950 border-slate-300 dark:border-slate-700' },
-                        { label: 'Slate', color: 'rgba(64, 91, 120, 0.14)', swatch: 'bg-slate-200 dark:bg-slate-700 border-slate-300' },
-                        { label: 'Amber', color: 'rgba(217, 119, 6, 0.16)', swatch: 'bg-amber-200 dark:bg-amber-800 border-amber-300' },
-                        { label: 'Green', color: 'rgba(16, 185, 129, 0.15)', swatch: 'bg-emerald-200 dark:bg-emerald-800 border-emerald-300' },
-                        { label: 'Blue', color: 'rgba(59, 130, 246, 0.15)', swatch: 'bg-blue-200 dark:bg-blue-800 border-blue-300' },
-                        { label: 'Rose', color: 'rgba(244, 63, 94, 0.14)', swatch: 'bg-rose-200 dark:bg-rose-800 border-rose-300' },
-                      ].map((opt) => (
-                        <button
-                          key={opt.label}
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => applyCellBackground(opt.color)}
-                          className="flex flex-col items-center gap-1 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
-                        >
-                          <span className={`w-5 h-5 rounded-md border ${opt.swatch}`} />
-                          <span className="text-[10px] font-semibold">{opt.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => selectTableCellsRange('extendRow')}
+                title="Add next row to selection"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 text-emerald-700 dark:text-emerald-400 cursor-pointer"
+              >
+                +Row
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => selectTableCellsRange('col')}
+                title="Select entire column"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
+              >
+                <Columns3 className="w-3 h-3 text-blue-600" />
+                <span>Col</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => selectTableCellsRange('extendCol')}
+                title="Add next column to selection"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 text-blue-600 dark:text-blue-400 cursor-pointer"
+              >
+                +Col
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => selectTableCellsRange('all')}
+                title="Select entire table"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+              >
+                All
+              </button>
+              {tableSelectionSummary?.isMulti && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => selectTableCellsRange('clear')}
+                  title="Clear multi-cell selection"
+                  className="px-1.5 py-1 rounded text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+                >
+                  Clear
+                </button>
               )}
+            </div>
+
+            {/* Row Add/Delete */}
+            <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs shrink-0">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().addRowBefore().run()}
+                title="Insert Row Above"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
+              >
+                <Plus className="w-3 h-3 text-emerald-600" />
+                <span>Row ↑</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().addRowAfter().run()}
+                title="Insert Row Below"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
+              >
+                <Plus className="w-3 h-3 text-emerald-600" />
+                <span>Row ↓</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().deleteRow().run()}
+                title="Delete Selected Row(s)"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+              >
+                -Row
+              </button>
+            </div>
+
+            {/* Column Add/Delete */}
+            <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs shrink-0">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().addColumnBefore().run()}
+                title="Insert Column Left"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
+              >
+                <Plus className="w-3 h-3 text-blue-600" />
+                <span>Col ←</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().addColumnAfter().run()}
+                title="Insert Column Right"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-0.5 cursor-pointer"
+              >
+                <Plus className="w-3 h-3 text-blue-600" />
+                <span>Col →</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().deleteColumn().run()}
+                title="Delete Selected Column(s)"
+                className="px-1.5 py-1 rounded text-[11px] font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+              >
+                -Col
+              </button>
             </div>
           </div>
 
-          {/* Row Management */}
-          <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => editor.chain().focus().addRowBefore().run()}
-              title="Insert Row Above"
-              className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3 h-3 text-emerald-600" />
-              <span>Row Above</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => editor.chain().focus().addRowAfter().run()}
-              title="Insert Row Below"
-              className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3 h-3 text-emerald-600" />
-              <span>Row Below</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => editor.chain().focus().deleteRow().run()}
-              title="Delete Current Row"
-              className="px-2 py-1 rounded text-[11px] font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-1 cursor-pointer"
-            >
-              <Trash2 className="w-3 h-3" />
-              <span>Del Row</span>
-            </button>
-
-            {/* Row Height Popover */}
-            <div className="relative">
+          {/* Row 2: Cell Formatting, Sizing, Borders, Merge & Reset */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible">
+            {/* Format Selected Cells */}
+            <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs shrink-0">
               <button
                 type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  recordSelection();
-                }}
-                onClick={() => {
-                  recordSelection();
-                  setShowRowHeightMenu((p) => !p);
-                  setShowColWidthMenu(false);
-                  setShowCellBgMenu(false);
-                  setShowBordersMenu(false);
-                }}
-                title="Adjust Row Height Manually or with Presets (also drag row bottom borders directly)"
-                className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleBold().run()}
+                title="Bold text in selected cell(s)"
+                className={`p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer ${
+                  editor.isActive('bold') ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300' : ''
+                }`}
               >
-                <ArrowUpDown className="w-3 h-3 text-amberBrand" />
-                <span>Row Height</span>
-                <ChevronDown className="w-3 h-3 opacity-60" />
+                <Bold className="w-3.5 h-3.5" />
               </button>
-              {showRowHeightMenu && (
-                <>
-                  <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowRowHeightMenu(false)} />
-                  <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-60 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
-                    <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Row Height (Manual)
-                      </span>
-                      <span className="text-[10px] text-amberBrand font-semibold">Type or Drag</span>
-                    </div>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().setTextAlign('left').run()}
+                title="Align Left"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+              >
+                <AlignLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().setTextAlign('center').run()}
+                title="Align Center"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+              >
+                <AlignCenter className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().setTextAlign('right').run()}
+                title="Align Right"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+              >
+                <AlignRight className="w-3.5 h-3.5" />
+              </button>
 
-                    {/* Manual Pixel Stepper */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            const next = Math.max(24, (parseInt(customRowHeightInput, 10) || 44) - 5);
-                            setCustomRowHeightInput(String(next));
-                            applyRowHeight(next, applyRowToAll);
-                          }}
-                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
-                          title="Decrease height by 5px"
-                        >
-                          -5
-                        </button>
-                        <div className="relative flex-1">
-                          <input
-                            type="number"
-                            value={customRowHeightInput}
-                            onChange={(e) => setCustomRowHeightInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                const num = parseInt(customRowHeightInput, 10);
-                                if (!isNaN(num)) applyRowHeight(num, applyRowToAll);
-                              }
-                            }}
-                            className="w-full px-2 py-1 text-xs text-center border border-slate-200 dark:border-navy-700 rounded bg-slate-50 dark:bg-navy-950 font-bold"
-                            min="24"
-                            max="300"
-                          />
-                          <span className="absolute right-1.5 top-1 text-[10px] text-slate-400 pointer-events-none">px</span>
-                        </div>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            const next = Math.min(300, (parseInt(customRowHeightInput, 10) || 44) + 5);
-                            setCustomRowHeightInput(String(next));
-                            applyRowHeight(next, applyRowToAll);
-                          }}
-                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
-                          title="Increase height by 5px"
-                        >
-                          +5
-                        </button>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            const num = parseInt(customRowHeightInput, 10);
-                            if (!isNaN(num) && num >= 20) {
-                              applyRowHeight(num, applyRowToAll);
-                            }
-                          }}
-                          className="px-2.5 py-1 bg-amberBrand hover:bg-amber-600 text-navy-950 font-bold text-[11px] rounded shadow-xs cursor-pointer"
-                        >
-                          Set
-                        </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setShowCellBgMenu((p) => !p);
+                    setShowRowHeightMenu(false);
+                    setShowColWidthMenu(false);
+                    setShowBordersMenu(false);
+                  }}
+                  title="Fill background color for selected cells"
+                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
+                >
+                  <PaintBucket className="w-3 h-3 text-amberBrand" />
+                  <span>Fill</span>
+                </button>
+                {showCellBgMenu && (
+                  <>
+                    <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowCellBgMenu(false)} />
+                    <div className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-52 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 text-xs">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Fill Selected Cells
                       </div>
-
-                      <label className="flex items-center gap-1.5 text-[10.5px] text-slate-600 dark:text-slate-400 cursor-pointer pt-0.5">
-                        <input
-                          type="checkbox"
-                          checked={applyRowToAll}
-                          onChange={(e) => setApplyRowToAll(e.target.checked)}
-                          className="rounded text-amberBrand"
-                        />
-                        <span>Apply to all rows in table</span>
-                      </label>
-                    </div>
-
-                    {/* Presets */}
-                    <div className="pt-1.5 border-t border-slate-100 dark:border-navy-800 space-y-0.5">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 pb-0.5">
-                        Height Presets
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[
+                          { label: 'None', color: null, swatch: 'bg-white dark:bg-navy-950 border-slate-300 dark:border-slate-700' },
+                          { label: 'Slate', color: 'rgba(64, 91, 120, 0.14)', swatch: 'bg-slate-200 dark:bg-slate-700 border-slate-300' },
+                          { label: 'Amber', color: 'rgba(217, 119, 6, 0.16)', swatch: 'bg-amber-200 dark:bg-amber-800 border-amber-300' },
+                          { label: 'Green', color: 'rgba(16, 185, 129, 0.15)', swatch: 'bg-emerald-200 dark:bg-emerald-800 border-emerald-300' },
+                          { label: 'Blue', color: 'rgba(59, 130, 246, 0.15)', swatch: 'bg-blue-200 dark:bg-blue-800 border-blue-300' },
+                          { label: 'Rose', color: 'rgba(244, 63, 94, 0.14)', swatch: 'bg-rose-200 dark:bg-rose-800 border-rose-300' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => applyCellBackground(opt.color)}
+                            className="flex flex-col items-center gap-1 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+                          >
+                            <span className={`w-5 h-5 rounded-md border ${opt.swatch}`} />
+                            <span className="text-[10px] font-semibold">{opt.label}</span>
+                          </button>
+                        ))}
                       </div>
-                      {[
-                        { label: 'Compact', px: 28 },
-                        { label: 'Standard', px: 44 },
-                        { label: 'Spacious', px: 64 },
-                        { label: 'Tall', px: 90 },
-                      ].map((item) => (
-                        <button
-                          key={item.label}
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            setCustomRowHeightInput(String(item.px));
-                            applyRowHeight(item.px, applyRowToAll);
-                          }}
-                          className="w-full text-left px-2 py-1 rounded hover:bg-amber-50 dark:hover:bg-navy-800 cursor-pointer flex justify-between items-center text-xs"
-                        >
-                          <span>{item.label}</span>
-                          <span className="text-[10px] text-slate-400 font-mono">{item.px}px</span>
-                        </button>
-                      ))}
                     </div>
-
-                    <div className="pt-1 border-t border-slate-100 dark:border-navy-800 text-[10px] text-slate-400 italic">
-                      💡 Tip: You can also hover &amp; drag any row bottom border directly!
-                    </div>
-                  </div>
-                </>
-              )}
+                  </>
+                )}
+              </div>
             </div>
-          </div>
 
-          {/* Column Management */}
-          <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => editor.chain().focus().addColumnBefore().run()}
-              title="Insert Column to the Left"
-              className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3 h-3 text-blue-600" />
-              <span>Col Left</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => editor.chain().focus().addColumnAfter().run()}
-              title="Insert Column to the Right"
-              className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3 h-3 text-blue-600" />
-              <span>Col Right</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => editor.chain().focus().deleteColumn().run()}
-              title="Delete Current Column"
-              className="px-2 py-1 rounded text-[11px] font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-1 cursor-pointer"
-            >
-              <Trash2 className="w-3 h-3" />
-              <span>Del Col</span>
-            </button>
+            {/* Sizing Controls (Row Height & Col Width Popovers) */}
+            <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs shrink-0">
+              {/* Row Height Popover */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    recordSelection();
+                  }}
+                  onClick={() => {
+                    recordSelection();
+                    setShowRowHeightMenu((p) => !p);
+                    setShowColWidthMenu(false);
+                    setShowCellBgMenu(false);
+                    setShowBordersMenu(false);
+                  }}
+                  title="Adjust Row Height Manually or with Presets"
+                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <ArrowUpDown className="w-3 h-3 text-amberBrand" />
+                  <span>Height</span>
+                  <ChevronDown className="w-3 h-3 opacity-60" />
+                </button>
+                {showRowHeightMenu && (
+                  <>
+                    <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowRowHeightMenu(false)} />
+                    <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-60 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
+                      <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Row Height (px)
+                        </span>
+                        <span className="text-[10px] text-amberBrand font-semibold">Type or Drag</span>
+                      </div>
 
-            {/* Column Width Popover */}
-            <div className="relative">
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  recordSelection();
-                }}
-                onClick={() => {
-                  recordSelection();
-                  setShowColWidthMenu((p) => !p);
-                  setShowRowHeightMenu(false);
-                  setShowCellBgMenu(false);
-                  setShowBordersMenu(false);
-                }}
-                title="Adjust Column Width Manually or with Presets (also drag column borders directly)"
-                className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
-              >
-                <ArrowLeftRight className="w-3 h-3 text-blue-600" />
-                <span>Col Width</span>
-                <ChevronDown className="w-3 h-3 opacity-60" />
-              </button>
-              {showColWidthMenu && (
-                <>
-                  <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowColWidthMenu(false)} />
-                  <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-60 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
-                    <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Column Width (Manual)
-                      </span>
-                      <span className="text-[10px] text-blue-500 font-semibold">Type or Drag</span>
-                    </div>
-
-                    {/* Manual Pixel Stepper */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            const next = Math.max(40, (parseInt(customColWidthInput, 10) || 160) - 10);
-                            setCustomColWidthInput(String(next));
-                            applyColWidth(next);
-                          }}
-                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
-                          title="Decrease width by 10px"
-                        >
-                          -10
-                        </button>
-                        <div className="relative flex-1">
-                          <input
-                            type="number"
-                            value={customColWidthInput}
-                            onChange={(e) => setCustomColWidthInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                const num = parseInt(customColWidthInput, 10);
-                                if (!isNaN(num)) applyColWidth(num);
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const next = Math.max(24, (parseInt(customRowHeightInput, 10) || 44) - 5);
+                              setCustomRowHeightInput(String(next));
+                              applyRowHeight(next, applyRowToAll);
+                            }}
+                            className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
+                          >
+                            -5
+                          </button>
+                          <div className="relative flex-1">
+                            <input
+                              type="number"
+                              value={customRowHeightInput}
+                              onChange={(e) => setCustomRowHeightInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  const num = parseInt(customRowHeightInput, 10);
+                                  if (!isNaN(num)) applyRowHeight(num, applyRowToAll);
+                                }
+                              }}
+                              className="w-full px-2 py-1 text-xs text-center border border-slate-200 dark:border-navy-700 rounded bg-slate-50 dark:bg-navy-950 font-bold"
+                              min="24"
+                              max="300"
+                            />
+                            <span className="absolute right-1.5 top-1 text-[10px] text-slate-400 pointer-events-none">px</span>
+                          </div>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const next = Math.min(300, (parseInt(customRowHeightInput, 10) || 44) + 5);
+                              setCustomRowHeightInput(String(next));
+                              applyRowHeight(next, applyRowToAll);
+                            }}
+                            className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
+                          >
+                            +5
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const num = parseInt(customRowHeightInput, 10);
+                              if (!isNaN(num) && num >= 20) {
+                                applyRowHeight(num, applyRowToAll);
                               }
                             }}
-                            className="w-full px-2 py-1 text-xs text-center border border-slate-200 dark:border-navy-700 rounded bg-slate-50 dark:bg-navy-950 font-bold"
-                            min="40"
-                            max="800"
-                          />
-                          <span className="absolute right-1.5 top-1 text-[10px] text-slate-400 pointer-events-none">px</span>
+                            className="px-2.5 py-1 bg-amberBrand hover:bg-amber-600 text-navy-950 font-bold text-[11px] rounded shadow-xs cursor-pointer"
+                          >
+                            Set
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            const next = Math.min(800, (parseInt(customColWidthInput, 10) || 160) + 10);
-                            setCustomColWidthInput(String(next));
-                            applyColWidth(next);
-                          }}
-                          className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
-                          title="Increase width by 10px"
-                        >
-                          +10
-                        </button>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            const num = parseInt(customColWidthInput, 10);
-                            if (!isNaN(num) && num >= 40) {
-                              applyColWidth(num);
-                            }
-                          }}
-                          className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] rounded shadow-xs cursor-pointer"
-                        >
-                          Set
-                        </button>
+
+                        <label className="flex items-center gap-1.5 text-[10.5px] text-slate-600 dark:text-slate-400 cursor-pointer pt-0.5">
+                          <input
+                            type="checkbox"
+                            checked={applyRowToAll}
+                            onChange={(e) => setApplyRowToAll(e.target.checked)}
+                            className="rounded text-amberBrand"
+                          />
+                          <span>Apply to all rows in table</span>
+                        </label>
+                      </div>
+
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-navy-800 space-y-0.5">
+                        {[
+                          { label: 'Compact', px: 28 },
+                          { label: 'Standard', px: 44 },
+                          { label: 'Spacious', px: 64 },
+                          { label: 'Tall', px: 90 },
+                        ].map((item) => (
+                          <button
+                            key={item.label}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setCustomRowHeightInput(String(item.px));
+                              applyRowHeight(item.px, applyRowToAll);
+                            }}
+                            className="w-full text-left px-2 py-1 rounded hover:bg-amber-50 dark:hover:bg-navy-800 cursor-pointer flex justify-between items-center text-xs"
+                          >
+                            <span>{item.label}</span>
+                            <span className="text-[10px] text-slate-400 font-mono">{item.px}px</span>
+                          </button>
+                        ))}
                       </div>
                     </div>
+                  </>
+                )}
+              </div>
 
-                    {/* Presets */}
-                    <div className="pt-1.5 border-t border-slate-100 dark:border-navy-800 space-y-0.5">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 pb-0.5">
-                        Width Presets
+              {/* Column Width Popover */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    recordSelection();
+                  }}
+                  onClick={() => {
+                    recordSelection();
+                    setShowColWidthMenu((p) => !p);
+                    setShowRowHeightMenu(false);
+                    setShowCellBgMenu(false);
+                    setShowBordersMenu(false);
+                  }}
+                  title="Adjust Column Width Manually or with Presets"
+                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3 h-3 text-blue-600" />
+                  <span>Width</span>
+                  <ChevronDown className="w-3 h-3 opacity-60" />
+                </button>
+                {showColWidthMenu && (
+                  <>
+                    <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowColWidthMenu(false)} />
+                    <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-60 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
+                      <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Column Width (px)
+                        </span>
+                        <span className="text-[10px] text-blue-500 font-semibold">Type or Drag</span>
                       </div>
-                      <button
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          setCustomColWidthInput('auto');
-                          applyColWidth(0);
-                        }}
-                        className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer flex justify-between items-center text-xs"
-                      >
-                        <span>Auto (Equal Fit)</span>
-                        <span className="text-[10px] text-slate-400 font-mono">Fit</span>
-                      </button>
-                      {[
-                        { label: 'Narrow', px: 110 },
-                        { label: 'Medium', px: 180 },
-                        { label: 'Wide', px: 280 },
-                        { label: 'Extra Wide', px: 360 },
-                      ].map((item) => (
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const next = Math.max(40, (parseInt(customColWidthInput, 10) || 160) - 10);
+                              setCustomColWidthInput(String(next));
+                              applyColWidth(next);
+                            }}
+                            className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
+                          >
+                            -10
+                          </button>
+                          <div className="relative flex-1">
+                            <input
+                              type="number"
+                              value={customColWidthInput}
+                              onChange={(e) => setCustomColWidthInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  const num = parseInt(customColWidthInput, 10);
+                                  if (!isNaN(num)) applyColWidth(num);
+                                }
+                              }}
+                              className="w-full px-2 py-1 text-xs text-center border border-slate-200 dark:border-navy-700 rounded bg-slate-50 dark:bg-navy-950 font-bold"
+                              min="40"
+                              max="800"
+                            />
+                            <span className="absolute right-1.5 top-1 text-[10px] text-slate-400 pointer-events-none">px</span>
+                          </div>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const next = Math.min(800, (parseInt(customColWidthInput, 10) || 160) + 10);
+                              setCustomColWidthInput(String(next));
+                              applyColWidth(next);
+                            }}
+                            className="px-2 py-1 bg-slate-100 dark:bg-navy-800 hover:bg-slate-200 dark:hover:bg-navy-700 rounded font-bold text-xs cursor-pointer"
+                          >
+                            +10
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const num = parseInt(customColWidthInput, 10);
+                              if (!isNaN(num) && num >= 40) {
+                                applyColWidth(num);
+                              }
+                            }}
+                            className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] rounded shadow-xs cursor-pointer"
+                          >
+                            Set
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-navy-800 space-y-0.5">
                         <button
-                          key={item.label}
                           type="button"
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
-                            setCustomColWidthInput(String(item.px));
-                            applyColWidth(item.px);
+                            setCustomColWidthInput('auto');
+                            applyColWidth(0);
                           }}
                           className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer flex justify-between items-center text-xs"
                         >
-                          <span>{item.label}</span>
-                          <span className="text-[10px] text-slate-400 font-mono">{item.px}px</span>
+                          <span>Auto (Equal Fit)</span>
+                          <span className="text-[10px] text-slate-400 font-mono">100%</span>
+                        </button>
+                        {[
+                          { label: 'Narrow', px: 110 },
+                          { label: 'Medium', px: 180 },
+                          { label: 'Wide', px: 280 },
+                          { label: 'Extra Wide', px: 360 },
+                        ].map((item) => (
+                          <button
+                            key={item.label}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setCustomColWidthInput(String(item.px));
+                              applyColWidth(item.px);
+                            }}
+                            className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer flex justify-between items-center text-xs"
+                          >
+                            <span>{item.label}</span>
+                            <span className="text-[10px] text-slate-400 font-mono">{item.px}px</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Borders / Structure / Reset / Delete */}
+            <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs shrink-0">
+              <div className="relative">
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    recordSelection();
+                  }}
+                  onClick={() => {
+                    recordSelection();
+                    setShowBordersMenu((p) => !p);
+                    setShowRowHeightMenu(false);
+                    setShowColWidthMenu(false);
+                    setShowCellBgMenu(false);
+                  }}
+                  title="Add or remove table border lines (Grid, Horizontal, Outer, None)"
+                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <Grid2x2 className="w-3 h-3 text-indigo-500" />
+                  <span>Lines</span>
+                  <ChevronDown className="w-3 h-3 opacity-60" />
+                </button>
+                {showBordersMenu && (
+                  <>
+                    <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowBordersMenu(false)} />
+                    <div className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-52 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2 space-y-1 text-xs">
+                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 dark:border-navy-800">
+                        Table Border Lines
+                      </div>
+                      {[
+                        { id: 'all', label: 'All Lines (Grid)', desc: 'Full row & column gridlines' },
+                        { id: 'horizontal', label: 'Horizontal Lines Only', desc: 'Clean row dividers, no verticals' },
+                        { id: 'outer', label: 'Outer Border Only', desc: 'Frame only, no inner lines' },
+                        { id: 'none', label: 'No Lines (Borderless)', desc: 'Remove all border lines' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => applyTableBorders(opt.id as 'all' | 'horizontal' | 'outer' | 'none')}
+                          className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+                        >
+                          <div className="font-semibold text-slate-800 dark:text-slate-100">{opt.label}</div>
+                          <div className="text-[10px] text-slate-400">{opt.desc}</div>
                         </button>
                       ))}
                     </div>
+                  </>
+                )}
+              </div>
 
-                    <div className="pt-1 border-t border-slate-100 dark:border-navy-800 text-[10px] text-slate-400 italic">
-                      💡 Tip: You can also hover &amp; drag column borders directly!
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* Structure / Merging & Table Lines */}
-          <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs">
-            {/* Table Borders / Lines Dropdown */}
-            <div className="relative">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleHeaderRow().run()}
+                title="Toggle First Row as Header"
+                className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer border-l border-slate-200 dark:border-navy-800"
+              >
+                Header Row
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().toggleHeaderColumn().run()}
+                title="Toggle First Column as Header"
+                className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+              >
+                Header Col
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => editor.chain().focus().mergeOrSplit().run()}
+                title="Merge or Split Selected Cells"
+                className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
+              >
+                Merge
+              </button>
               <button
                 type="button"
                 onMouseDown={(e) => {
                   e.preventDefault();
                   recordSelection();
                 }}
-                onClick={() => {
-                  recordSelection();
-                  setShowBordersMenu((p) => !p);
-                  setShowRowHeightMenu(false);
-                  setShowColWidthMenu(false);
-                  setShowCellBgMenu(false);
-                }}
-                title="Add or remove table border lines (Grid, Horizontal, Outer, None)"
-                className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
+                onClick={resetTableFormatting}
+                title="Clean messy pasted styles & reset table to uniform rows, widths, and gridlines"
+                className="px-2 py-1 rounded text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 cursor-pointer border-l border-slate-200 dark:border-navy-800"
               >
-                <Grid2x2 className="w-3 h-3 text-indigo-500" />
-                <span>Lines</span>
-                <ChevronDown className="w-3 h-3 opacity-60" />
+                Reset
               </button>
-              {showBordersMenu && (
-                <>
-                  <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowBordersMenu(false)} />
-                  <div className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-52 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2 space-y-1 text-xs">
-                    <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 dark:border-navy-800">
-                      Table Border Lines
-                    </div>
-                    {[
-                      { id: 'all', label: 'All Lines (Grid)', desc: 'Full row & column gridlines' },
-                      { id: 'horizontal', label: 'Horizontal Lines Only', desc: 'Clean row dividers, no verticals' },
-                      { id: 'outer', label: 'Outer Border Only', desc: 'Frame only, no inner lines' },
-                      { id: 'none', label: 'No Lines (Borderless)', desc: 'Remove all border lines' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => applyTableBorders(opt.id as 'all' | 'horizontal' | 'outer' | 'none')}
-                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
-                      >
-                        <div className="font-semibold text-slate-800 dark:text-slate-100">{opt.label}</div>
-                        <div className="text-[10px] text-slate-400">{opt.desc}</div>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
             </div>
 
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => editor.chain().focus().toggleHeaderRow().run()}
-              title="Toggle First Row as Header"
-              className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer border-l border-slate-200 dark:border-navy-800"
+              onClick={() => editor.chain().focus().deleteTable().run()}
+              title="Delete Entire Table"
+              className="ml-auto px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900 text-[11px] font-bold hover:bg-rose-100 cursor-pointer flex items-center gap-1 shrink-0"
             >
-              Header Row
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => editor.chain().focus().toggleHeaderColumn().run()}
-              title="Toggle First Column as Header"
-              className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
-            >
-              Header Col
-            </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => editor.chain().focus().mergeOrSplit().run()}
-              title="Merge or Split Selected Cells"
-              className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 cursor-pointer"
-            >
-              Merge/Split
+              <Trash2 className="w-3 h-3" />
+              <span>Delete</span>
             </button>
           </div>
-
-          {/* Delete Table */}
-          <button
-            type="button"
-            onClick={() => editor.chain().focus().deleteTable().run()}
-            title="Delete Entire Table"
-            className="ml-auto px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900 text-[11px] font-bold hover:bg-rose-100 cursor-pointer flex items-center gap-1"
-          >
-            <Trash2 className="w-3 h-3" />
-            <span>Delete Table</span>
-          </button>
         </div>
       )}
 

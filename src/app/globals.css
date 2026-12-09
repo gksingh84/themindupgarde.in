@@ -329,17 +329,27 @@
   border-left-color: #E5A64B !important;
 }
 
-/* Table Styles in Editor and Editorial View with Reduced Vertical Spacing */
+/* Clean Editorial Table Styles (Editor & Published View) */
 .prose-editorial table,
 .ProseMirror table {
   width: 100%;
-  border-collapse: collapse;
-  margin: 0.65rem 0 !important;
+  border-collapse: separate !important;
+  border-spacing: 0 !important;
+  margin: 0.75rem 0 !important;
   font-size: 0.925rem;
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   border-radius: 0.75rem;
-  border: 1px solid rgba(115, 123, 133, 0.25);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  border: 1px solid #cbd5e1 !important;
+  background-color: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+.dark .prose-editorial table,
+.dark .ProseMirror table {
+  border-color: rgba(148, 163, 184, 0.25) !important;
+  background-color: rgba(15, 23, 42, 0.55);
+  box-shadow: none;
 }
 
 .prose-editorial table[style*="width"],
@@ -347,17 +357,55 @@
   max-width: none;
 }
 
+/* Override Tailwind .prose default thead/tbody/tr borders cleanly */
+.prose-editorial table thead,
+.prose-editorial table tbody,
+.prose-editorial table tr,
+.ProseMirror table thead,
+.ProseMirror table tbody,
+.ProseMirror table tr {
+  border: 0 !important;
+}
+
 .prose-editorial th,
 .prose-editorial td,
 .ProseMirror th,
 .ProseMirror td {
-  padding: 0.55rem 0.85rem;
-  border: 1px solid rgba(115, 123, 133, 0.2);
+  padding: 0.6rem 0.95rem;
+  border-top: 0 !important;
+  border-left: 0 !important;
+  border-right: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
   text-align: left;
   vertical-align: middle;
   box-sizing: border-box;
   position: relative;
-  min-width: 2rem;
+  min-width: 2.5rem;
+}
+
+.prose-editorial table tr:last-child > th,
+.prose-editorial table tr:last-child > td,
+.ProseMirror table tr:last-child > th,
+.ProseMirror table tr:last-child > td {
+  border-bottom: 0 !important;
+}
+
+.prose-editorial table th:last-child,
+.prose-editorial table td:last-child,
+.ProseMirror table th:last-child,
+.ProseMirror table td:last-child {
+  border-right: 0 !important;
+}
+
+/* Subtle row hover in body rows */
+.prose-editorial table tbody tr:hover > td,
+.ProseMirror table tbody tr:hover > td {
+  background-color: rgba(241, 245, 249, 0.55);
+}
+
+.dark .prose-editorial table tbody tr:hover > td,
+.dark .ProseMirror table tbody tr:hover > td {
+  background-color: rgba(255, 255, 255, 0.03);
 }
 
 /* Remove Prose / Editorial paragraph vertical margins inside table cells so Row Height & padding shrink cleanly */
@@ -370,61 +418,66 @@
   line-height: 1.45;
 }
 
-/* Table Border / Line Modes (All | Horizontal | Outer | None) */
-.prose-editorial table[data-borders="none"],
-.ProseMirror table[data-borders="none"] {
-  border-color: transparent !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
-}
-
-.prose-editorial table[data-borders="none"] th,
-.prose-editorial table[data-borders="none"] td,
-.ProseMirror table[data-borders="none"] th,
-.ProseMirror table[data-borders="none"] td {
-  border-color: transparent !important;
-}
-
-/* Faint hover guide only inside editor when table lines are removed */
-.ProseMirror table[data-borders="none"]:hover td,
-.ProseMirror table[data-borders="none"]:hover th {
-  border-color: rgba(115, 123, 133, 0.14) !important;
-  border-style: dashed !important;
-}
-
-.prose-editorial table[data-borders="horizontal"] th,
-.prose-editorial table[data-borders="horizontal"] td,
-.ProseMirror table[data-borders="horizontal"] th,
-.ProseMirror table[data-borders="horizontal"] td {
-  border-left-color: transparent !important;
-  border-right-color: transparent !important;
-}
-
-.prose-editorial table[data-borders="outer"] th,
-.prose-editorial table[data-borders="outer"] td,
-.ProseMirror table[data-borders="outer"] th,
-.ProseMirror table[data-borders="outer"] td {
-  border-color: transparent !important;
-}
-
+/* Table Header Styling */
 .prose-editorial th,
 .ProseMirror th {
-  background-color: rgba(64, 91, 120, 0.08);
+  background-color: #f8fafc;
   font-weight: 700;
-  color: #14243A;
+  color: #0f172a;
+  border-bottom-color: #cbd5e1;
 }
 
 .dark .prose-editorial th,
 .dark .ProseMirror th {
   background-color: rgba(255, 255, 255, 0.07);
   color: #f1f5f9;
-  border-color: rgba(255, 255, 255, 0.12);
+  border-right-color: rgba(148, 163, 184, 0.22);
+  border-bottom-color: rgba(148, 163, 184, 0.28);
 }
 
 .dark .prose-editorial td,
 .dark .ProseMirror td {
-  border-color: rgba(255, 255, 255, 0.1);
+  border-right-color: rgba(148, 163, 184, 0.18);
+  border-bottom-color: rgba(148, 163, 184, 0.18);
   color: #cbd5e1;
+}
+
+/* Table Border / Line Modes (All | Horizontal | Outer | None) */
+.prose-editorial table[data-borders="none"],
+.ProseMirror table[data-borders="none"] {
+  border-color: transparent !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  background-color: transparent !important;
+}
+
+.prose-editorial table[data-borders="none"] th,
+.prose-editorial table[data-borders="none"] td,
+.ProseMirror table[data-borders="none"] th,
+.ProseMirror table[data-borders="none"] td {
+  border-right: 0 !important;
+  border-bottom: 0 !important;
+}
+
+/* Faint hover guide only inside editor when table lines are removed */
+.ProseMirror table[data-borders="none"]:hover td,
+.ProseMirror table[data-borders="none"]:hover th {
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.22);
+}
+
+.prose-editorial table[data-borders="horizontal"] th,
+.prose-editorial table[data-borders="horizontal"] td,
+.ProseMirror table[data-borders="horizontal"] th,
+.ProseMirror table[data-borders="horizontal"] td {
+  border-right: 0 !important;
+}
+
+.prose-editorial table[data-borders="outer"] th,
+.prose-editorial table[data-borders="outer"] td,
+.ProseMirror table[data-borders="outer"] th,
+.ProseMirror table[data-borders="outer"] td {
+  border-right: 0 !important;
+  border-bottom: 0 !important;
 }
 
 /* TipTap Table Selection & Resizing */
