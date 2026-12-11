@@ -2191,36 +2191,52 @@ export async function removeHomepageVisitsFromDynamoDB(): Promise<{
         const scaledReferrers = scaleCountMapToTotal(day.referrers, remainingViews);
         const scaledHours = scaleCountMapToTotal(day.hours, remainingViews);
 
+        const existingVisitors = Array.isArray(day.visitorIds) ? day.visitorIds.filter(Boolean) : [];
+        const shouldTrimVisitors = existingVisitors.length > remainingViews;
+        const trimmedVisitors = shouldTrimVisitors
+          ? existingVisitors.slice(0, remainingViews)
+          : existingVisitors;
+
+        const exprNames: Record<string, string> = {
+          '#views': 'views',
+          '#pages': 'pages',
+          '#titles': 'pageTitles',
+          '#countries': 'countries',
+          '#devices': 'devices',
+          '#os': 'os',
+          '#browsers': 'browsers',
+          '#referrers': 'referrers',
+          '#hours': 'hours',
+          '#updatedAt': 'updatedAt',
+        };
+        const exprValues: Record<string, any> = {
+          ':v': remainingViews,
+          ':p': updatedPages,
+          ':t': updatedTitles,
+          ':c': scaledCountries,
+          ':d': scaledDevices,
+          ':o': scaledOs,
+          ':b': scaledBrowsers,
+          ':r': scaledReferrers,
+          ':h': scaledHours,
+          ':now': new Date().toISOString(),
+        };
+        let updateExpr =
+          'SET #views = :v, #pages = :p, #titles = :t, #countries = :c, #devices = :d, #os = :o, #browsers = :b, #referrers = :r, #hours = :h, #updatedAt = :now';
+
+        if (shouldTrimVisitors && trimmedVisitors.length > 0) {
+          exprNames['#visitorIds'] = 'visitorIds';
+          exprValues[':vids'] = new Set(trimmedVisitors);
+          updateExpr += ', #visitorIds = :vids';
+        }
+
         await client.send(
           new UpdateCommand({
             TableName: tableName,
             Key: { id: day.id },
-            UpdateExpression:
-              'SET #views = :v, #pages = :p, #titles = :t, #countries = :c, #devices = :d, #os = :o, #browsers = :b, #referrers = :r, #hours = :h, #updatedAt = :now',
-            ExpressionAttributeNames: {
-              '#views': 'views',
-              '#pages': 'pages',
-              '#titles': 'pageTitles',
-              '#countries': 'countries',
-              '#devices': 'devices',
-              '#os': 'os',
-              '#browsers': 'browsers',
-              '#referrers': 'referrers',
-              '#hours': 'hours',
-              '#updatedAt': 'updatedAt',
-            },
-            ExpressionAttributeValues: {
-              ':v': remainingViews,
-              ':p': updatedPages,
-              ':t': updatedTitles,
-              ':c': scaledCountries,
-              ':d': scaledDevices,
-              ':o': scaledOs,
-              ':b': scaledBrowsers,
-              ':r': scaledReferrers,
-              ':h': scaledHours,
-              ':now': new Date().toISOString(),
-            },
+            UpdateExpression: updateExpr,
+            ExpressionAttributeNames: exprNames,
+            ExpressionAttributeValues: exprValues,
           })
         );
       }

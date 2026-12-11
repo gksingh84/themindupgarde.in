@@ -321,14 +321,25 @@ export async function getAnalyticsSummaryAsync(
   ]);
 
   const rawDays: DailyAnalyticsRecord[] = dynamoDays !== null ? dynamoDays : readLocalAnalyticsDays();
-  // Normalize each day so pages, countries, devices, os, browsers, referrers, and hours strictly sum to day.views
+  // Normalize each day so pages, countries, devices, os, browsers, referrers, hours sum to day.views
+  // and unique visitors on any day never exceed canonicalViews (prevents post-cleanup skew)
   const days: DailyAnalyticsRecord[] = rawDays.map((d) => {
     const pagesSum = Object.values(d.pages || {}).reduce((s, v) => s + Number(v || 0), 0);
     const hasPages = Object.keys(d.pages || {}).length > 0;
     const canonicalViews = hasPages ? pagesSum : Number(d.views || 0);
+    const cleanVisitorIds = Array.isArray(d.visitorIds)
+      ? d.visitorIds.map(String).filter(Boolean)
+      : [];
+    const cappedVisitorIds =
+      canonicalViews <= 0
+        ? []
+        : cleanVisitorIds.length > canonicalViews
+          ? cleanVisitorIds.slice(0, canonicalViews)
+          : cleanVisitorIds;
     return {
       ...d,
       views: canonicalViews,
+      visitorIds: cappedVisitorIds,
       countries: scaleCountMapToTotal(d.countries, canonicalViews),
       devices: scaleCountMapToTotal(d.devices, canonicalViews),
       os: scaleCountMapToTotal(d.os, canonicalViews),
@@ -515,7 +526,7 @@ export async function getAnalyticsSummaryAsync(
       const hh = String(h).padStart(2, '0');
       const hv = Number(dayRec?.hours?.[hh] || 0);
       const estVisitors =
-        totalDayViews > 0 ? Math.round((hv / totalDayViews) * totalDayVisitors) : 0;
+        totalDayViews > 0 ? Math.min(hv, Math.round((hv / totalDayViews) * totalDayVisitors)) : 0;
       series.push({
         key: hh,
         label: formatHourLabel(h),
@@ -976,6 +987,9 @@ export async function clearHomepageVisitsAsync(): Promise<{
       day.referrers = {};
       day.hours = {};
     } else {
+      if (Array.isArray(day.visitorIds) && day.visitorIds.length > day.views) {
+        day.visitorIds = day.visitorIds.slice(0, day.views);
+      }
       day.countries = scaleCountMapToTotal(day.countries, day.views);
       day.devices = scaleCountMapToTotal(day.devices, day.views);
       day.os = scaleCountMapToTotal(day.os, day.views);
