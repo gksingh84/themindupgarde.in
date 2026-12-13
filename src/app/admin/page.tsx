@@ -2,6 +2,7 @@ import React from 'react';
 import { getBlogsServerAsync } from '@/lib/blog-service';
 import { AdminDashboardClient } from '@/components/AdminDashboardClient';
 import { BlogPost } from '@/types/blog';
+import { resolvePublicCoverImage } from '@/lib/image-utils';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,13 +14,9 @@ export const metadata = {
 function stripContent(b: BlogPost): BlogPost {
   if (!b) return b;
   const { content, ...rest } = b;
-  let coverImage = b.coverImage;
-  if (coverImage && coverImage.startsWith('data:image')) {
-    coverImage = `/api/blogs/${encodeURIComponent(b.id)}/cover`;
-  }
   return {
     ...rest,
-    coverImage,
+    coverImage: resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category),
     content: '',
   };
 }

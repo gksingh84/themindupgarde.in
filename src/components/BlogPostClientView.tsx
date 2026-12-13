@@ -6,7 +6,7 @@ import { BlogPost, Comment } from '@/types/blog';
 import { ClientStorage } from '@/lib/client-storage';
 import { useToast } from '@/context/ToastContext';
 import { formatDateDDMMYYYY } from '@/lib/date-utils';
-import { getCategoryFallbackImage } from '@/lib/image-utils';
+import { getCategoryFallbackImage, resolvePublicCoverImage } from '@/lib/image-utils';
 import { ShareModal } from '@/components/ShareModal';
 import {
   generateInstagramStoryCardFile,
@@ -142,20 +142,25 @@ export function BlogPostClientView({
             if (fresh && fresh.content && fresh.content.trim()) {
               setPost((prev) => {
                 if (!prev) return fresh;
+                const resolvedFreshCover = resolvePublicCoverImage(
+                  fresh.coverImage,
+                  fresh.id,
+                  fresh.updatedAt,
+                  fresh.category
+                );
                 const prevTs = prev.updatedAt ? Date.parse(prev.updatedAt) : 0;
                 const freshTs = fresh.updatedAt ? Date.parse(fresh.updatedAt) : 0;
                 if (
                   freshTs >= prevTs &&
                   (fresh.content !== prev.content ||
                     fresh.title !== prev.title ||
+                    resolvedFreshCover !== prev.coverImage ||
                     fresh.views !== prev.views ||
                     fresh.likes !== prev.likes)
                 ) {
                   return {
                     ...fresh,
-                    coverImage: fresh.coverImage && fresh.coverImage.startsWith('data:')
-                      ? `/api/blogs/${encodeURIComponent(fresh.id)}/cover`
-                      : fresh.coverImage,
+                    coverImage: resolvedFreshCover,
                   };
                 }
                 return prev;

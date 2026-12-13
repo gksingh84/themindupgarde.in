@@ -3,19 +3,16 @@ import { getBlogsServerAsync } from '@/lib/blog-service';
 import { HomeClientView } from '@/components/HomeClientView';
 import { BlogPost } from '@/types/blog';
 import { parseDate } from '@/lib/date-utils';
+import { resolvePublicCoverImage } from '@/lib/image-utils';
 
 export const dynamic = 'force-dynamic';
 
 function stripContent(b: BlogPost): BlogPost {
   if (!b) return b;
   const { content, ...rest } = b;
-  let coverImage = b.coverImage;
-  if (coverImage && coverImage.startsWith('data:image')) {
-    coverImage = `/api/blogs/${encodeURIComponent(b.id)}/cover`;
-  }
   return {
     ...rest,
-    coverImage,
+    coverImage: resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category),
     content: '',
   };
 }

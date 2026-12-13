@@ -9,6 +9,7 @@ import {
 import { BlogPost } from '@/types/blog';
 import { formatDateDDMMYYYY } from '@/lib/date-utils';
 import { applyDynamoCredsHeader } from '@/lib/dynamodb';
+import { isCoverProxyUrl } from '@/lib/image-utils';
 
 export const dynamic = 'force-dynamic';
 
@@ -91,7 +92,7 @@ export async function PUT(
       : (currentBlog?.content || blogs[index]?.content || '');
 
     let finalCoverImage = updates.coverImage !== undefined ? updates.coverImage : (currentBlog?.coverImage || blogs[index]?.coverImage);
-    if ((!finalCoverImage || (finalCoverImage.startsWith('/api/blogs/') && finalCoverImage.endsWith('/cover'))) && currentBlog?.coverImage && !currentBlog.coverImage.startsWith('/api/blogs/')) {
+    if ((!finalCoverImage || isCoverProxyUrl(finalCoverImage)) && currentBlog?.coverImage && !isCoverProxyUrl(currentBlog.coverImage)) {
       finalCoverImage = currentBlog.coverImage;
     }
 

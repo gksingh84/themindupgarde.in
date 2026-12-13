@@ -6,6 +6,7 @@ import { formatDateDDMMYYYY, parseDate } from '@/lib/date-utils';
 import { applyDynamoCredsHeader, isBlogItem } from '@/lib/dynamodb';
 import { getSubscribersServerAsync } from '@/lib/subscriber-service';
 import { sendSubscriberNewsletterCampaign } from '@/lib/notification-service';
+import { resolvePublicCoverImage } from '@/lib/image-utils';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,13 +46,9 @@ export async function GET(request: Request) {
   if (!includeContent) {
     blogs = blogs.map((b) => {
       const { content, ...rest } = b;
-      let coverImage = b.coverImage;
-      if (coverImage && coverImage.startsWith('data:image')) {
-        coverImage = `/api/blogs/${encodeURIComponent(b.id)}/cover`;
-      }
       return {
         ...rest,
-        coverImage,
+        coverImage: resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category),
         content: '',
       };
     });

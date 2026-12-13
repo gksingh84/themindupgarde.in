@@ -40,3 +40,43 @@ export function getCategoryFallbackImage(category?: string): string {
   }
   return '/images/financial-independence.svg';
 }
+
+/**
+ * Returns true if the URL points to our dynamic `/api/blogs/[id]/cover` endpoint (with or without query params).
+ */
+export function isCoverProxyUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const clean = url.split('?')[0].trim();
+  return clean.startsWith('/api/blogs/') && clean.endsWith('/cover');
+}
+
+/**
+ * Builds a cache-busted `/api/blogs/[id]/cover?v=...` URL so updated covers propagate immediately across Mobile & CDN.
+ */
+export function getCoverProxyUrl(id: string, version?: string | number | null): string {
+  const base = `/api/blogs/${encodeURIComponent(id)}/cover`;
+  if (!version) return base;
+  const parsed = typeof version === 'number' ? version : Date.parse(String(version));
+  const v = Number.isFinite(parsed) && parsed > 0 ? String(parsed) : encodeURIComponent(String(version));
+  return v ? `${base}?v=${v}` : base;
+}
+
+/**
+ * Normalizes a blog post cover image for public list/SSR rendering without embedding heavy base64 data URIs.
+ */
+export function resolvePublicCoverImage(
+  coverImage: string | undefined | null,
+  id: string,
+  updatedAt?: string | null,
+  category?: string
+): string {
+  const raw = (coverImage || '').trim();
+  if (!raw) return getCategoryFallbackImage(category);
+  if (raw.startsWith('data:')) {
+    return getCoverProxyUrl(id, updatedAt);
+  }
+  if (isCoverProxyUrl(raw)) {
+    return getCoverProxyUrl(id, updatedAt);
+  }
+  return raw;
+}

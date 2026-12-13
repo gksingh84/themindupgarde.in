@@ -13,6 +13,7 @@ import {
   setDynamoRuntimeConfig,
 } from '@/lib/dynamodb';
 import { BlogPost } from '@/types/blog';
+import { resolvePublicCoverImage } from '@/lib/image-utils';
 
 export async function GET(request: Request) {
   const credsHeader = request.headers.get('x-dynamo-creds');
@@ -42,13 +43,9 @@ export async function GET(request: Request) {
     const cloudBlogs = await getAllBlogsFromDynamoDB();
     const lightweightBlogs = (cloudBlogs || []).map((b) => {
       const { content, ...rest } = b;
-      let coverImage = b.coverImage;
-      if (coverImage && coverImage.startsWith('data:image')) {
-        coverImage = `/api/blogs/${encodeURIComponent(b.id)}/cover`;
-      }
       return {
         ...rest,
-        coverImage,
+        coverImage: resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category),
         content: '',
       };
     });

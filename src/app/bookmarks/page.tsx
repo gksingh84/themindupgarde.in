@@ -1,6 +1,7 @@
 import React from 'react';
 import { getBlogsServerAsync } from '@/lib/blog-service';
 import { BookmarksClientView } from '@/components/BookmarksClientView';
+import { resolvePublicCoverImage } from '@/lib/image-utils';
 
 export const metadata = {
   title: 'Saved Articles & Reading List | The Mind Upgrade',
@@ -15,10 +16,7 @@ export default async function BookmarksPage() {
     .map((b) => ({
       ...b,
       content: '',
-      coverImage:
-        b.coverImage && b.coverImage.startsWith('data:image')
-          ? `/api/blogs/${encodeURIComponent(b.id)}/cover`
-          : b.coverImage,
+      coverImage: resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category),
     }));
   return <BookmarksClientView initialBlogs={allBlogs} />;
 }

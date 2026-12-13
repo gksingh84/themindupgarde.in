@@ -2,11 +2,12 @@ import React, { cache } from 'react';
 import { getBlogsServerAsync, getBlogBySlugServerAsync } from '@/lib/blog-service';
 import { BlogPostClientView } from '@/components/BlogPostClientView';
 import { BlogPost } from '@/types/blog';
+import { resolvePublicCoverImage } from '@/lib/image-utils';
 
-export const revalidate = 60; // Revalidate article pages every 60s (and on-demand via revalidatePath)
+export const dynamic = 'force-dynamic';
 
 const getCachedBlogBySlug = cache(async (slug: string) => {
-  return getBlogBySlugServerAsync(slug);
+  return getBlogBySlugServerAsync(slug, { bypassCache: true });
 });
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
@@ -19,9 +20,10 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     };
   }
 
-  const coverUrl = post.coverImage && post.coverImage.startsWith('data:')
-    ? `https://themindupgrade.in/api/blogs/${encodeURIComponent(post.id)}/cover`
-    : (post.coverImage || 'https://themindupgrade.in/images/financial-independence.svg');
+  const resolvedCover = resolvePublicCoverImage(post.coverImage, post.id, post.updatedAt, post.category);
+  const coverUrl = resolvedCover.startsWith('/')
+    ? `https://themindupgrade.in${resolvedCover}`
+    : resolvedCover;
 
   return {
     title: `${post.title} | The Mind Upgrade`,
@@ -51,14 +53,20 @@ export default async function BlogPostPage({ params }: { params: Promise<{ slug:
   const { slug } = await params;
   let post = (await getCachedBlogBySlug(slug)) || null;
 
-  if (post && post.coverImage && post.coverImage.startsWith('data:')) {
+  if (post) {
     post = {
       ...post,
-      coverImage: `/api/blogs/${encodeURIComponent(post.id)}/cover`,
+      coverImage: resolvePublicCoverImage(post.coverImage, post.id, post.updatedAt, post.category),
     };
   }
 
-  const allBlogs = (await getBlogsServerAsync()).filter((b) => b.status === 'published' && b.slug !== slug);
+  const allBlogs = (await getBlogsServerAsync(true))
+    .filter((b) => b.status === 'published' && b.slug !== slug)
+    .map((b) => ({
+      ...b,
+      content: '',
+      coverImage: resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category),
+    }));
   let relatedPosts: BlogPost[] = [];
   if (post) {
     relatedPosts = allBlogs

@@ -2,6 +2,7 @@ import React from 'react';
 import { CATEGORIES } from '@/data/categories';
 import { getBlogsServerAsync } from '@/lib/blog-service';
 import { CategoriesIndexClientView } from '@/components/CategoriesIndexClientView';
+import { resolvePublicCoverImage } from '@/lib/image-utils';
 
 export const metadata = {
   title: 'Content Domains | The Mind Upgrade',
@@ -16,10 +17,7 @@ export default async function CategoriesPage() {
     .map((b) => ({
       ...b,
       content: '',
-      coverImage:
-        b.coverImage && b.coverImage.startsWith('data:image')
-          ? `/api/blogs/${encodeURIComponent(b.id)}/cover`
-          : b.coverImage,
+      coverImage: resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category),
     }));
 
   return <CategoriesIndexClientView categories={CATEGORIES} initialBlogs={blogs} />;

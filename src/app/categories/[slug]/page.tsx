@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { CATEGORIES } from '@/data/categories';
 import { getBlogsServerAsync } from '@/lib/blog-service';
 import { CategoryDetailClientView } from '@/components/CategoryDetailClientView';
+import { resolvePublicCoverImage } from '@/lib/image-utils';
 
 export const revalidate = 300;
 
@@ -46,10 +47,7 @@ export default async function CategoryDetailPage({
     .map((b) => ({
       ...b,
       content: '',
-      coverImage:
-        b.coverImage && b.coverImage.startsWith('data:image')
-          ? `/api/blogs/${encodeURIComponent(b.id)}/cover`
-          : b.coverImage,
+      coverImage: resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category),
     }));
 
   return (

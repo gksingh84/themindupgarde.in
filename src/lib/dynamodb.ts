@@ -9,7 +9,7 @@ import {
   BatchWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { BlogPost, Subscriber, Comment, DailyAnalyticsRecord, EmailCampaign } from '@/types/blog';
-import { getCategoryFallbackImage } from '@/lib/image-utils';
+import { getCategoryFallbackImage, isCoverProxyUrl, resolvePublicCoverImage } from '@/lib/image-utils';
 import { scaleCountMapToTotal } from '@/lib/analytics-utils';
 import fs from 'fs';
 import path from 'path';
@@ -406,12 +406,7 @@ export async function getAllBlogsFromDynamoDB(options?: { bypassCache?: boolean 
             b.subtitle ||
             (b.content ? b.content.replace(/<[^>]*>/g, '').trim().slice(0, 180) + '...' : '');
 
-          let coverImage = b.coverImage;
-          if (coverImage && coverImage.startsWith('data:image')) {
-            coverImage = `/api/blogs/${encodeURIComponent(b.id)}/cover`;
-          } else if (!coverImage) {
-            coverImage = getCategoryFallbackImage(b.category);
-          }
+          const coverImage = resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category);
 
           if (b.slug && b.id) {
             cache.slugToId.set(String(b.slug).toLowerCase().trim(), String(b.id));
@@ -598,9 +593,9 @@ export async function saveBlogToDynamoDB(blog: BlogPost): Promise<boolean> {
     };
 
     // Guard: Never overwrite a stored base64 or valid image with the /cover route proxy URL
-    if (coverImage && coverImage.startsWith('/api/blogs/') && coverImage.endsWith('/cover')) {
+    if (isCoverProxyUrl(coverImage)) {
       const existing = await loadExistingOnce();
-      if (existing && existing.coverImage && !existing.coverImage.startsWith('/api/blogs/')) {
+      if (existing && existing.coverImage && !isCoverProxyUrl(existing.coverImage)) {
         coverImage = existing.coverImage;
       } else {
         // Fallback to local catalog or category default if no valid image stored yet
@@ -609,12 +604,12 @@ export async function saveBlogToDynamoDB(blog: BlogPost): Promise<boolean> {
           if (fs.existsSync(localPath)) {
             const list = JSON.parse(fs.readFileSync(localPath, 'utf-8'));
             const match = list.find((item: any) => item.id === blog.id || (item.slug && item.slug === blog.slug));
-            if (match && match.coverImage && !match.coverImage.startsWith('/api/blogs/')) {
+            if (match && match.coverImage && !isCoverProxyUrl(match.coverImage)) {
               coverImage = match.coverImage;
             }
           }
         } catch {}
-        if (!coverImage || (coverImage.startsWith('/api/blogs/') && coverImage.endsWith('/cover'))) {
+        if (!coverImage || isCoverProxyUrl(coverImage)) {
           coverImage = getCategoryFallbackImage(blog.category);
         }
       }
@@ -863,9 +858,9 @@ export async function saveBlogsToDynamoDBDetailed(
 
       // CRITICAL GUARD: Never wipe out existing cover image with self-referencing proxy or fallback
       let coverImage = blog.coverImage;
-      if (!coverImage || (coverImage.startsWith('/api/blogs/') && coverImage.endsWith('/cover'))) {
+      if (!coverImage || isCoverProxyUrl(coverImage)) {
         const existing = await getBlogByIdOrSlugFromDynamoDB(blog.id);
-        if (existing && existing.coverImage && !existing.coverImage.startsWith('/api/blogs/')) {
+        if (existing && existing.coverImage && !isCoverProxyUrl(existing.coverImage)) {
           coverImage = existing.coverImage;
         }
       }

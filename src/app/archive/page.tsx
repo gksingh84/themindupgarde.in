@@ -3,6 +3,7 @@ import { getBlogsServerAsync } from '@/lib/blog-service';
 import { BlogPost } from '@/types/blog';
 import { ArchiveClientView } from '@/components/ArchiveClientView';
 import { parseDate } from '@/lib/date-utils';
+import { resolvePublicCoverImage } from '@/lib/image-utils';
 
 export const metadata = {
   title: 'Article Archive | The Mind Upgrade',
@@ -17,10 +18,7 @@ export default async function ArchivePage() {
     .map((b) => ({
       ...b,
       content: '',
-      coverImage:
-        b.coverImage && b.coverImage.startsWith('data:image')
-          ? `/api/blogs/${encodeURIComponent(b.id)}/cover`
-          : b.coverImage,
+      coverImage: resolvePublicCoverImage(b.coverImage, b.id, b.updatedAt, b.category),
     }));
 
   // Group blogs by Month & Year
