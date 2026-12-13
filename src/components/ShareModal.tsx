@@ -1,8 +1,15 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Copy, Check, Share2, Sparkles, Smartphone, ExternalLink } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
+import {
+  generateInstagramStoryCardFile,
+  isMobileShareDevice,
+  shareToInstagramStory,
+  shareToLinkedIn,
+  shareToTwitter,
+} from '@/lib/social-share';
 
 export interface SharePostData {
   title: string;
@@ -22,12 +29,28 @@ export function ShareModal({ isOpen, onClose, post }: ShareModalProps) {
   const { showToast } = useToast();
   const [copied, setCopied] = useState(false);
   const [hasNativeShare, setHasNativeShare] = useState(false);
+  const [isMobileDevice, setIsMobileDevice] = useState(false);
+  const storyCardFileRef = useRef<File | null>(null);
 
   useEffect(() => {
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       setHasNativeShare(true);
     }
+    setIsMobileDevice(isMobileShareDevice());
   }, []);
+
+  // Pre-generate Instagram Story card image while modal is open so iOS Safari keeps tap user-activation
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    storyCardFileRef.current = null;
+    generateInstagramStoryCardFile(post, true).then((file) => {
+      if (!cancelled) storyCardFileRef.current = file;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, post.title, post.slug, post.coverImage, post.category, post.readTime]);
 
   // Listen for Escape key
   useEffect(() => {
@@ -75,14 +98,11 @@ export function ShareModal({ isOpen, onClose, post }: ShareModalProps) {
   };
 
   const handleTwitter = () => {
-    const tweetText = encodeURIComponent(`"${post.title}" via @TheMindUpgrade`);
-    const twUrl = `https://twitter.com/intent/tweet?url=${encodedUrl}&text=${tweetText}`;
-    window.open(twUrl, '_blank', 'noopener,noreferrer');
+    shareToTwitter(post);
   };
 
   const handleLinkedIn = () => {
-    const liUrl = `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`;
-    window.open(liUrl, '_blank', 'noopener,noreferrer');
+    shareToLinkedIn(post, showToast);
   };
 
   const handleFacebook = () => {
@@ -90,24 +110,11 @@ export function ShareModal({ isOpen, onClose, post }: ShareModalProps) {
     window.open(fbUrl, '_blank', 'noopener,noreferrer');
   };
 
-  const handleInstagram = async () => {
-    // If mobile native share is available, it allows sharing directly to Instagram Stories / Feed / Direct
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: post.title,
-          text: `Check out "${post.title}" on The Mind Upgrade`,
-          url: postUrl,
-        });
-        return;
-      } catch (err: any) {
-        if (err.name === 'AbortError') return;
-      }
-    }
-    // Fallback: Copy link and offer to open Instagram
-    await handleCopyLink();
-    showToast('Link copied! Paste it in your Instagram Story, Bio, or DM.', 'info');
-    window.open('https://www.instagram.com', '_blank', 'noopener,noreferrer');
+  const handleInstagram = () => {
+    shareToInstagramStory(post, {
+      pregeneratedFile: storyCardFileRef.current,
+      showToast,
+    });
   };
 
   const handleNativeShare = async () => {
@@ -243,7 +250,9 @@ export function ShareModal({ isOpen, onClose, post }: ShareModalProps) {
               </div>
               <div>
                 <div className="text-xs font-bold leading-tight">LinkedIn</div>
-                <div className="text-[10px] text-charcoal-400 dark:text-slate-400">Professional Feed</div>
+                <div className="text-[10px] text-charcoal-400 dark:text-slate-400">
+                  {isMobileDevice ? 'LinkedIn App' : 'Professional Feed'}
+                </div>
               </div>
             </button>
 
@@ -275,7 +284,7 @@ export function ShareModal({ isOpen, onClose, post }: ShareModalProps) {
               </div>
               <div>
                 <div className="text-xs font-bold leading-tight">Instagram</div>
-                <div className="text-[10px] text-charcoal-400 dark:text-slate-400">Story & DM</div>
+                <div className="text-[10px] text-charcoal-400 dark:text-slate-400">Share as Story</div>
               </div>
             </button>
 
