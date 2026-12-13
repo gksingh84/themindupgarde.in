@@ -6,7 +6,7 @@ import { BlogPost } from '@/types/blog';
 import { CATEGORIES } from '@/data/categories';
 import { BlogCard } from '@/components/BlogCard';
 import { useToast } from '@/context/ToastContext';
-import { formatDateDDMMYYYY } from '@/lib/date-utils';
+import { formatDateDDMMYYYY, parseDate } from '@/lib/date-utils';
 import { getCategoryFallbackImage } from '@/lib/image-utils';
 import { ClientStorage } from '@/lib/client-storage';
 import {
@@ -52,56 +52,75 @@ export function HomeClientView({
   const [submittingNewsletter, setSubmittingNewsletter] = useState(false);
   const { showToast } = useToast();
 
+  const pickFeaturedHero = (list: BlogPost[]): BlogPost | null => {
+    const published = (list || []).filter((b) => b && b.status === 'published');
+    if (published.length === 0) return featuredPost || null;
+    const featuredCandidates = published.filter((b) => Boolean(b.featured));
+    if (featuredCandidates.length > 0) {
+      return [...featuredCandidates].sort((a, b) => {
+        const updB = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
+        const updA = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
+        if (updB !== updA) return updB - updA;
+        return parseDate(b.publishedAt).getTime() - parseDate(a.publishedAt).getTime();
+      })[0];
+    }
+    return (
+      published.find((b) => b.id === featuredPost?.id || b.slug === featuredPost?.slug) ||
+      published[0] ||
+      null
+    );
+  };
+
   useEffect(() => {
-    // 1. Immediately check if there is an authoritative cached hero post from previous session/admin update
-    const cachedHero = ClientStorage.getCachedHeroPost();
+    // Purge any stale local hero override so every device reflects authoritative server featured state
+    ClientStorage.clearCachedHeroPost();
+
     const merged = ClientStorage.getMergedBlogs(initialBlogs);
     setBlogs(merged);
 
-    let updatedHero: BlogPost | null = null;
-    if (cachedHero && merged.some((b) => b.id === cachedHero.id || b.slug === cachedHero.slug)) {
-      const match = merged.find((b) => b.id === cachedHero.id || b.slug === cachedHero.slug);
-      updatedHero = match ? { ...match, ...cachedHero } : cachedHero;
-    } else {
-      updatedHero =
-        merged.find((b) => b.featured) ||
-        merged.find((b) => b.id === featuredPost?.id || b.slug === featuredPost?.slug) ||
-        merged[0] ||
-        null;
-    }
-
+    const updatedHero = pickFeaturedHero(merged);
     if (updatedHero) {
       setHeroPost(updatedHero);
     }
 
-    // 2. Only re-fetch /api/blogs on client if browser has custom DynamoDB credentials or SSR gave empty list
-    const storedCreds = ClientStorage.getDynamoCreds();
-    if (!storedCreds && initialBlogs.length > 0) {
-      return;
-    }
-    const headers: Record<string, string> = {};
-    if (storedCreds) {
-      headers['x-dynamo-creds'] = JSON.stringify(storedCreds);
-    }
+    let cancelled = false;
+    const fetchLatestBlogs = () => {
+      const storedCreds = ClientStorage.getDynamoCreds();
+      const headers: Record<string, string> = {};
+      if (storedCreds) {
+        headers['x-dynamo-creds'] = JSON.stringify(storedCreds);
+      }
 
-    fetch('/api/blogs', { headers })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((cloudBlogs) => {
-        if (Array.isArray(cloudBlogs) && cloudBlogs.length > 0) {
+      fetch('/api/blogs?refresh=true', { headers, cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((cloudBlogs) => {
+          if (cancelled || !Array.isArray(cloudBlogs) || cloudBlogs.length === 0) return;
           const freshMerged = ClientStorage.getMergedBlogs(cloudBlogs);
           setBlogs(freshMerged);
-          const freshHero =
-            freshMerged.find((b) => b.featured) ||
-            freshMerged.find((b) => b.id === featuredPost?.id || b.slug === featuredPost?.slug) ||
-            freshMerged[0] ||
-            null;
+          const freshHero = pickFeaturedHero(freshMerged);
           if (freshHero) {
             setHeroPost(freshHero);
-            ClientStorage.setCachedHeroPost(freshHero);
           }
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    };
+
+    // Always sync live Featured Story & Editor's Pick across mobile and desktop
+    fetchLatestBlogs();
+
+    const handlePageShowOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchLatestBlogs();
+      }
+    };
+    window.addEventListener('pageshow', handlePageShowOrVisible);
+    document.addEventListener('visibilitychange', handlePageShowOrVisible);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('pageshow', handlePageShowOrVisible);
+      document.removeEventListener('visibilitychange', handlePageShowOrVisible);
+    };
   }, [initialBlogs, featuredPost]);
 
   const getCategoryIcon = (iconName: string) => {
@@ -158,15 +177,20 @@ export function HomeClientView({
     ? featuredGrid 
     : blogs.filter((b) => b.id !== heroPost?.id).slice(0, 3);
 
-  // Editor's picks
-  const resolvedEditorsPicks = editorsPicks.length > 0 
-    ? editorsPicks 
-    : blogs.slice(1, 5);
+  // Editor's picks (always derived reactively from synced `blogs` state)
+  const liveEditorsPicks = blogs.filter((b) => Boolean(b.editorsPick));
+  const resolvedEditorsPicks =
+    liveEditorsPicks.length > 0
+      ? liveEditorsPicks.slice(0, 4)
+      : editorsPicks.length > 0
+        ? editorsPicks
+        : blogs.filter((b) => b.id !== heroPost?.id).slice(0, 4);
 
-  // Popular posts sorted by views
-  const resolvedPopular = popularPosts.length > 0 
-    ? popularPosts 
-    : [...blogs].sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 5);
+  // Popular posts sorted by views (always derived reactively from synced `blogs` state)
+  const resolvedPopular =
+    blogs.length > 0
+      ? [...blogs].sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 5)
+      : popularPosts;
 
   const handleNewsletter = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -7,6 +7,8 @@ import { applyDynamoCredsHeader, isBlogItem } from '@/lib/dynamodb';
 import { getSubscribersServerAsync } from '@/lib/subscriber-service';
 import { sendSubscriberNewsletterCampaign } from '@/lib/notification-service';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request: Request) {
   // If client provided credentials in header, configure runtime
   applyDynamoCredsHeader(request.headers.get('x-dynamo-creds'));

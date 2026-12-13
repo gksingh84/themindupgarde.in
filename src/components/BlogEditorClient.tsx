@@ -784,6 +784,7 @@ export function BlogEditorClient({ initialPost, isEditing = false, postId }: Blo
         ClientStorage.saveBackupOnly(savedRecord);
         ClientStorage.removeCustomBlog(finalId);
         if (savedRecord.slug) ClientStorage.removeCustomBlog(savedRecord.slug);
+        ClientStorage.clearCachedHeroPost();
 
         try {
           localStorage.removeItem(draftStorageKey);

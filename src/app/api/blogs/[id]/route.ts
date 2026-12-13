@@ -75,12 +75,16 @@ export async function PUT(
           },
         };
         await saveBlogServerAsync(newPost);
+        try {
+          revalidatePath('/');
+          revalidatePath('/admin');
+        } catch {}
         return NextResponse.json(newPost);
       }
       return NextResponse.json({ error: 'Blog not found' }, { status: 404 });
     }
 
-    const currentBlog = await getBlogBySlugServerAsync(decodedId) || blogs[index];
+    const currentBlog = await getBlogBySlugServerAsync(decodedId, { bypassCache: true }) || blogs[index];
     const hasIncomingContent = typeof updates.content === 'string' && updates.content.trim() !== '';
     const finalContent: string = (hasIncomingContent && typeof updates.content === 'string')
       ? updates.content

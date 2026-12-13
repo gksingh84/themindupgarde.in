@@ -776,7 +776,7 @@ export async function unfeatureOtherBlogsInDynamoDB(exceptId: string): Promise<n
   try {
     const client = getDynamoDBClient();
     const tableName = getDynamoTableName();
-    const allBlogs = await getAllBlogsFromDynamoDB();
+    const allBlogs = await getAllBlogsFromDynamoDB({ bypassCache: true });
     if (!allBlogs || allBlogs.length === 0) return 0;
 
     let unfeaturedCount = 0;
