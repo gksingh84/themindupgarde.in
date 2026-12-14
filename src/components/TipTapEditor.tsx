@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import LinkExtension from '@tiptap/extension-link';
@@ -770,6 +771,120 @@ export const BLOG_FONT_SIZES = [
   { label: '36px', value: '36px', px: 36, tag: 'Hero Title' },
 ];
 
+interface ToolbarPopoverProps {
+  open: boolean;
+  anchorRef: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+  widthPx?: number;
+  maxHeightPx?: number;
+  className?: string;
+  children: React.ReactNode;
+}
+
+/**
+ * Portals toolbar dropdowns into `document.body` so `backdrop-blur`, `overflow-x-auto`,
+ * and `overflow-hidden` on mobile/tablet editor bars never clip or trap `position: fixed`.
+ */
+function ToolbarPopover({
+  open,
+  anchorRef,
+  onClose,
+  widthPx = 300,
+  maxHeightPx = 360,
+  className = '',
+  children,
+}: ToolbarPopoverProps) {
+  const [coords, setCoords] = useState<{
+    isMobile: boolean;
+    top?: number;
+    bottom?: number;
+    left?: number;
+    width?: number;
+    maxHeight: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') {
+      setCoords(null);
+      return;
+    }
+
+    const compute = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      if (vw < 640 || !anchorRef.current) {
+        setCoords({
+          isMobile: true,
+          maxHeight: Math.round(vh * 0.65),
+        });
+        return;
+      }
+
+      const rect = anchorRef.current.getBoundingClientRect();
+      const targetW = Math.min(widthPx, vw - 24);
+      const clampedLeft = Math.max(12, Math.min(rect.left, vw - targetW - 12));
+      const spaceBelow = vh - rect.bottom - 14;
+      const spaceAbove = rect.top - 14;
+
+      if (spaceBelow >= 220 || spaceBelow >= spaceAbove) {
+        setCoords({
+          isMobile: false,
+          top: Math.round(rect.bottom + 6),
+          left: Math.round(clampedLeft),
+          width: Math.round(targetW),
+          maxHeight: Math.min(maxHeightPx, Math.max(180, Math.round(spaceBelow))),
+        });
+      } else {
+        setCoords({
+          isMobile: false,
+          bottom: Math.round(vh - rect.top + 6),
+          left: Math.round(clampedLeft),
+          width: Math.round(targetW),
+          maxHeight: Math.min(maxHeightPx, Math.max(180, Math.round(spaceAbove))),
+        });
+      }
+    };
+
+    compute();
+    window.addEventListener('resize', compute);
+    window.addEventListener('scroll', compute, true);
+    return () => {
+      window.removeEventListener('resize', compute);
+      window.removeEventListener('scroll', compute, true);
+    };
+  }, [open, anchorRef, widthPx, maxHeightPx]);
+
+  if (!open || !coords || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <>
+      <div
+        className="fixed inset-0 z-[9998] bg-slate-950/40 sm:bg-transparent touch-manipulation"
+        onClick={onClose}
+      />
+      <div
+        style={
+          coords.isMobile
+            ? { maxHeight: `${coords.maxHeight}px` }
+            : {
+                top: coords.top !== undefined ? `${coords.top}px` : undefined,
+                bottom: coords.bottom !== undefined ? `${coords.bottom}px` : undefined,
+                left: `${coords.left}px`,
+                width: `${coords.width}px`,
+                maxHeight: `${coords.maxHeight}px`,
+              }
+        }
+        className={`fixed z-[9999] overflow-y-auto bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl text-xs animate-in fade-in-50 ${
+          coords.isMobile ? 'inset-x-3 bottom-3 rounded-2xl' : 'rounded-xl'
+        } ${className}`}
+      >
+        {children}
+      </div>
+    </>,
+    document.body
+  );
+}
+
 interface TipTapEditorProps {
   content: string;
   onChange: (html: string) => void;
@@ -819,7 +934,17 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
   const [showFontSizeMenu, setShowFontSizeMenu] = useState(false);
   const [showSpacingMenu, setShowSpacingMenu] = useState(false);
   const [spacingScope, setSpacingScope] = useState<'selection' | 'all'>('selection');
-  const savedSelectionBookmarkRef = React.useRef<SelectionBookmark | null>(null);
+  const savedSelectionBookmarkRef = useRef<SelectionBookmark | null>(null);
+
+  // Anchor refs for portaled mobile/tablet/desktop dropdowns
+  const fontBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fontSizeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const spacingBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cardsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cellBgBtnRef = useRef<HTMLButtonElement | null>(null);
+  const rowHeightBtnRef = useRef<HTMLButtonElement | null>(null);
+  const colWidthBtnRef = useRef<HTMLButtonElement | null>(null);
+  const bordersBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const editor = useEditor({
     extensions: [
@@ -2124,10 +2249,11 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
   return (
     <div className="rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 overflow-hidden shadow-sm flex flex-col h-[480px] sm:h-[580px] lg:h-[680px] max-h-[82vh]">
       {/* Editor Toolbar - Sticky / Fixed at Top with responsive horizontal scroll on mobile */}
-      <div className="sticky top-0 z-30 shrink-0 p-2 sm:p-2.5 bg-slate-50/98 dark:bg-navy-950/98 backdrop-blur-md border-b border-slate-200 dark:border-navy-800 flex items-center gap-1 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible shadow-xs">
+      <div className="sticky top-0 z-30 shrink-0 p-2 sm:p-2.5 bg-slate-50 dark:bg-navy-950 border-b border-slate-200 dark:border-navy-800 flex items-center gap-1 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible shadow-xs">
         {/* Typography Controls: Font Style & Font Size */}
         <div className="relative">
           <button
+            ref={fontBtnRef}
             type="button"
             onMouseDown={(e) => {
               e.preventDefault();
@@ -2154,10 +2280,14 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             <ChevronDown className={`w-3 h-3 opacity-60 transition-transform ${showFontMenu ? 'rotate-180' : ''}`} />
           </button>
 
-          {showFontMenu && (
-            <>
-              <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowFontMenu(false)} />
-              <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1.5 sm:absolute sm:w-80 sm:max-h-80 overflow-y-auto p-2 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] flex flex-col gap-1 text-xs animate-in fade-in-50">
+          <ToolbarPopover
+            open={showFontMenu}
+            anchorRef={fontBtnRef}
+            onClose={() => setShowFontMenu(false)}
+            widthPx={320}
+            maxHeightPx={340}
+            className="p-2 flex flex-col gap-1"
+          >
                 <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-navy-800 flex items-center justify-between">
                   <span>Editorial Typography</span>
                   <span className="text-[10px] font-normal lowercase opacity-80">9 popular blog fonts</span>
@@ -2197,14 +2327,13 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                     </button>
                   );
                 })}
-              </div>
-            </>
-          )}
+          </ToolbarPopover>
         </div>
 
         {/* Font Size Selector */}
         <div className="relative flex items-center">
           <button
+            ref={fontSizeBtnRef}
             type="button"
             onMouseDown={(e) => {
               e.preventDefault();
@@ -2254,10 +2383,14 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             A+
           </button>
 
-          {showFontSizeMenu && (
-            <>
-              <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowFontSizeMenu(false)} />
-              <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1.5 sm:absolute sm:w-56 sm:max-h-72 overflow-y-auto p-2 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] flex flex-col gap-1 text-xs animate-in fade-in-50">
+          <ToolbarPopover
+            open={showFontSizeMenu}
+            anchorRef={fontSizeBtnRef}
+            onClose={() => setShowFontSizeMenu(false)}
+            widthPx={228}
+            maxHeightPx={300}
+            className="p-2 flex flex-col gap-1"
+          >
                 <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-navy-800">
                   Font Sizes
                 </div>
@@ -2291,9 +2424,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                     </button>
                   );
                 })}
-              </div>
-            </>
-          )}
+          </ToolbarPopover>
         </div>
 
         {/* Format Painter (Copy Formatting) */}
@@ -2477,6 +2608,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         {/* Line Spacing & Paragraph Spacing Dropdown */}
         <div className="relative">
           <button
+            ref={spacingBtnRef}
             type="button"
             onMouseDown={(e) => {
               e.preventDefault();
@@ -2501,10 +2633,14 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             <ChevronDown className={`w-3 h-3 opacity-60 transition-transform ${showSpacingMenu ? 'rotate-180' : ''}`} />
           </button>
 
-          {showSpacingMenu && (
-            <>
-              <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowSpacingMenu(false)} />
-              <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1.5 sm:absolute sm:w-80 sm:max-h-[420px] overflow-y-auto p-3 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] space-y-3 text-xs animate-in fade-in-50">
+          <ToolbarPopover
+            open={showSpacingMenu}
+            anchorRef={spacingBtnRef}
+            onClose={() => setShowSpacingMenu(false)}
+            widthPx={320}
+            maxHeightPx={420}
+            className="p-3 space-y-3"
+          >
                 {/* Scope Switcher: Selected vs Entire Article */}
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-navy-800">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
@@ -2660,9 +2796,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                     </button>
                   </div>
                 )}
-              </div>
-            </>
-          )}
+          </ToolbarPopover>
         </div>
 
         <div className="w-px h-5 bg-slate-200 dark:bg-navy-800 mx-1" />
@@ -2703,9 +2837,20 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
         {/* Cards & Callouts Dropdown Menu */}
         <div className="relative">
           <button
+            ref={cardsBtnRef}
             type="button"
-            onClick={() => setShowCardsMenu(!showCardsMenu)}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
+            onMouseDown={(e) => {
+              e.preventDefault();
+              recordSelection();
+            }}
+            onClick={() => {
+              recordSelection();
+              setShowCardsMenu(!showCardsMenu);
+              setShowFontMenu(false);
+              setShowFontSizeMenu(false);
+              setShowSpacingMenu(false);
+            }}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer touch-manipulation flex items-center gap-1.5 border ${
               showCardsMenu
                 ? 'bg-amber-100 dark:bg-amber-950/50 text-amber-900 dark:text-amber-300 border-amber-400'
                 : 'bg-white dark:bg-navy-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-navy-700 hover:bg-slate-100 dark:hover:bg-navy-800'
@@ -2717,13 +2862,14 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             <ChevronDown className={`w-3 h-3 opacity-60 transition-transform ${showCardsMenu ? 'rotate-180' : ''}`} />
           </button>
 
-          {showCardsMenu && (
-            <>
-              <div
-                className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent"
-                onClick={() => setShowCardsMenu(false)}
-              />
-              <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1.5 sm:absolute sm:w-72 overflow-y-auto p-2 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] flex flex-col gap-1.5 text-xs animate-in fade-in-50">
+          <ToolbarPopover
+            open={showCardsMenu}
+            anchorRef={cardsBtnRef}
+            onClose={() => setShowCardsMenu(false)}
+            widthPx={296}
+            maxHeightPx={360}
+            className="p-2 flex flex-col gap-1.5"
+          >
                 <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-navy-800">
                   Editorial Cards
                 </div>
@@ -2811,9 +2957,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">Cautionary callout for borrower and consumer risks</div>
                   </div>
                 </button>
-              </div>
-            </>
-          )}
+          </ToolbarPopover>
         </div>
 
         <button
@@ -3240,24 +3384,33 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
 
               <div className="relative">
                 <button
+                  ref={cellBgBtnRef}
                   type="button"
-                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    recordSelection();
+                  }}
                   onClick={() => {
+                    recordSelection();
                     setShowCellBgMenu((p) => !p);
                     setShowRowHeightMenu(false);
                     setShowColWidthMenu(false);
                     setShowBordersMenu(false);
                   }}
                   title="Fill background color for selected cells"
-                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
+                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer touch-manipulation"
                 >
                   <PaintBucket className="w-3 h-3 text-amberBrand" />
                   <span>Fill</span>
                 </button>
-                {showCellBgMenu && (
-                  <>
-                    <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowCellBgMenu(false)} />
-                    <div className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-52 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 text-xs">
+                <ToolbarPopover
+                  open={showCellBgMenu}
+                  anchorRef={cellBgBtnRef}
+                  onClose={() => setShowCellBgMenu(false)}
+                  widthPx={216}
+                  maxHeightPx={260}
+                  className="p-2.5 space-y-2"
+                >
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         Fill Selected Cells
                       </div>
@@ -3282,9 +3435,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                           </button>
                         ))}
                       </div>
-                    </div>
-                  </>
-                )}
+                </ToolbarPopover>
               </div>
             </div>
 
@@ -3293,6 +3444,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
               {/* Row Height Popover */}
               <div className="relative">
                 <button
+                  ref={rowHeightBtnRef}
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
@@ -3307,16 +3459,20 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                     setShowBordersMenu(false);
                   }}
                   title="Adjust Row Height via slider, px input, or dragging row borders"
-                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
+                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer touch-manipulation"
                 >
                   <ArrowUpDown className="w-3 h-3 text-amberBrand" />
                   <span>Height</span>
                   <ChevronDown className="w-3 h-3 opacity-60" />
                 </button>
-                {showRowHeightMenu && (
-                  <>
-                    <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowRowHeightMenu(false)} />
-                    <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-64 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
+                <ToolbarPopover
+                  open={showRowHeightMenu}
+                  anchorRef={rowHeightBtnRef}
+                  onClose={() => setShowRowHeightMenu(false)}
+                  widthPx={264}
+                  maxHeightPx={380}
+                  className="p-2.5 space-y-2"
+                >
                       <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
                         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                           Row Height (px)
@@ -3440,14 +3596,13 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                           </button>
                         ))}
                       </div>
-                    </div>
-                  </>
-                )}
+                </ToolbarPopover>
               </div>
 
               {/* Column Width Popover */}
               <div className="relative">
                 <button
+                  ref={colWidthBtnRef}
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
@@ -3462,16 +3617,20 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                     setShowBordersMenu(false);
                   }}
                   title="Adjust Column Width via slider, px input, or dragging column dividers"
-                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer"
+                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 border-l border-slate-200 dark:border-navy-800 cursor-pointer touch-manipulation"
                 >
                   <ArrowLeftRight className="w-3 h-3 text-blue-600" />
                   <span>Width</span>
                   <ChevronDown className="w-3 h-3 opacity-60" />
                 </button>
-                {showColWidthMenu && (
-                  <>
-                    <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowColWidthMenu(false)} />
-                    <div className="fixed inset-x-3 bottom-3 max-h-[65vh] sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-64 overflow-y-auto rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2.5 space-y-2 animate-in fade-in-50 text-xs">
+                <ToolbarPopover
+                  open={showColWidthMenu}
+                  anchorRef={colWidthBtnRef}
+                  onClose={() => setShowColWidthMenu(false)}
+                  widthPx={264}
+                  maxHeightPx={380}
+                  className="p-2.5 space-y-2"
+                >
                       <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-navy-800">
                         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                           Column Width (px)
@@ -3585,9 +3744,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                           </button>
                         ))}
                       </div>
-                    </div>
-                  </>
-                )}
+                </ToolbarPopover>
               </div>
             </div>
 
@@ -3595,6 +3752,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
             <div className="flex items-center gap-0.5 bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 rounded-lg p-0.5 shadow-2xs shrink-0">
               <div className="relative">
                 <button
+                  ref={bordersBtnRef}
                   type="button"
                   onMouseDown={(e) => {
                     e.preventDefault();
@@ -3608,16 +3766,20 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                     setShowCellBgMenu(false);
                   }}
                   title="Add or remove table border lines (Grid, Horizontal, Outer, None)"
-                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer"
+                  className="px-2 py-1 rounded text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-navy-800 flex items-center gap-1 cursor-pointer touch-manipulation"
                 >
                   <Grid2x2 className="w-3 h-3 text-indigo-500" />
                   <span>Lines</span>
                   <ChevronDown className="w-3 h-3 opacity-60" />
                 </button>
-                {showBordersMenu && (
-                  <>
-                    <div className="fixed inset-0 z-[60] bg-slate-950/35 sm:bg-transparent" onClick={() => setShowBordersMenu(false)} />
-                    <div className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1 sm:absolute sm:w-52 rounded-2xl sm:rounded-xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-2xl sm:shadow-xl z-[70] p-2 space-y-1 text-xs">
+                <ToolbarPopover
+                  open={showBordersMenu}
+                  anchorRef={bordersBtnRef}
+                  onClose={() => setShowBordersMenu(false)}
+                  widthPx={220}
+                  maxHeightPx={280}
+                  className="p-2 space-y-1"
+                >
                       <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 dark:border-navy-800">
                         Table Border Lines
                       </div>
@@ -3638,9 +3800,7 @@ export function TipTapEditor({ content, onChange }: TipTapEditorProps) {
                           <div className="text-[10px] text-slate-400">{opt.desc}</div>
                         </button>
                       ))}
-                    </div>
-                  </>
-                )}
+                </ToolbarPopover>
               </div>
 
               <button
